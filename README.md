@@ -2,7 +2,7 @@
 TUM 26sose CPS course project: Learning companion intelligent desktop pet robot based on Raspberry Pi 5.
 
 Assumed project structure
-
+```
 Desktop_Pet/
 │
 ├── README.md
@@ -87,3 +87,4 @@ Desktop_Pet/
 └── tests/
     ├── test_comm.py
     └── test_tools.py
+```
