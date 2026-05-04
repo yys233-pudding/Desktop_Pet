@@ -9,22 +9,33 @@ from PIL import Image, ImageDraw, ImageFont
 
 
 # ========== 字体路径 ==========
-# Windows 微软雅黑，一般都有
-FONT_PATH = 'C:/Windows/Fonts/msyh.ttc'
-# 如果上面没有，试试这个
-FONT_PATH_FALLBACK = 'C:/Windows/Fonts/simsun.ttc'
+# Windows 字体：微软雅黑 / 宋体
+FONT_PATH_WIN1 = 'C:/Windows/Fonts/msyh.ttc'
+FONT_PATH_WIN2 = 'C:/Windows/Fonts/simsun.ttc'
+# macOS 字体：苹方 (PingFang)
+FONT_PATHS_MAC = [
+    '/System/Library/Fonts/PingFang.ttc',                     
+    '/System/Library/Fonts/Supplemental/Songti.ttc',          
+    '/System/Library/Fonts/Supplemental/STHeiti Light.ttc',   
+    '/Library/Fonts/Arial Unicode.ttf'                        
+]
 
 
 def load_fonts():
     """加载字体，返回 (大字体, 小字体, 颜文字字体)"""
-    for path in [FONT_PATH, FONT_PATH_FALLBACK]:
+    # 将 Mac 和 Windows 的路径都放入列表，程序会自动按顺序寻找存在的那个
+    all_paths = FONT_PATHS_MAC + [FONT_PATH_WIN1, FONT_PATH_WIN2]
+    
+    for path in all_paths:
         if os.path.exists(path):
             try:
                 font_large = ImageFont.truetype(path, 24)
                 font_small = ImageFont.truetype(path, 16)
                 font_kaomoji = ImageFont.truetype(path, 28)
+                print(f"[INFO] Successfully loaded font: {path}")
                 return font_large, font_small, font_kaomoji
-            except:
+            except Exception as e:
+                print(f"[WARN] Failed to load {path}: {e}")
                 continue
     # 都没有就用默认字体
     print("[WARN] No Chinese font found, using default font (kaomoji may not display)")
