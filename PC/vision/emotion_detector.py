@@ -5,6 +5,8 @@ import argparse
 import time
 import numpy as np
 import os
+import threading
+import copy
 from PIL import Image, ImageDraw, ImageFont
 
 
@@ -46,6 +48,48 @@ def load_fonts():
 # 全局加载字体
 FONT_LARGE, FONT_SMALL, FONT_KAOMOJI = load_fonts()
 
+shared_frame = None          # 存放摄像头最新的一帧画面
+shared_result = None         # 存放 DeepFace 最新算出的结果
+is_running = True            # 控制程序/线程是否继续运行
+frame_lock = threading.Lock() # 线程锁，防止读写冲突
+out_data = []                # 存放用于保存到 JSON 的所有记录
+
+def emotion_worker(interval):
+    """后台分析线程：专门负责跑 DeepFace 推理"""
+    global shared_frame, shared_result, is_running, out_data
+    
+    while is_running:
+        start_time = time.time()
+        
+        # 1. 安全地获取一张最新画面的拷贝
+        current_frame = None
+        with frame_lock:
+            if shared_frame is not None:
+                current_frame = copy.deepcopy(shared_frame) # 必须 copy，否则主线程更新画面会引发冲突
+                
+        # 2. 如果拿到了画面，开始调用分析
+        if current_frame is not None:
+            result = analyze_frame(current_frame)
+            if result is not None:
+                shared_result = result # 更新全局结果，主线程画图时会自动拿到新数据
+                
+                # 记录数据用于保存
+                record = {
+                    'timestamp': time.time(),
+                    'dominant_emotion': result.get('dominant_emotion'),
+                    'emotions': result.get('emotion', {})
+                }
+                out_data.append(record)
+
+                # 终端打印 (可选)
+                top3 = dict(sorted(record['emotions'].items(), key=lambda x: -x[1])[:3])
+                print(f"[{len(out_data):03d}] {record['dominant_emotion']:>8s}  |  {top3}")
+                
+        # 3. 计算这一轮分析花了多长时间，动态睡眠以保持 interval 间隔
+        elapsed = time.time() - start_time
+        sleep_time = max(0, interval - elapsed)
+        time.sleep(sleep_time)
+
 
 def analyze_frame(frame):
     """分析单帧图像，返回情感结果字典，失败返回 None"""
@@ -53,6 +97,7 @@ def analyze_frame(frame):
         results = DeepFace.analyze(
             img_path=frame,
             actions=['emotion'],
+            detector_backend='retinaface',
             enforce_detection=False,
             silent=True
         )
@@ -138,6 +183,8 @@ def draw_results(frame, result):
 
 
 def main():
+    global shared_frame, is_running, out_data
+
     parser = argparse.ArgumentParser(description='Real-time Emotion Detection for Desktop Pet')
     parser.add_argument('--camera', type=int, default=0, help='Camera index (default: 0)')
     parser.add_argument('--output', type=str, default='detections.json', help='JSON output file')
@@ -164,9 +211,12 @@ def main():
     print("  Press 'q' to quit | 's' to save screenshot")
     print("=" * 50)
 
+    analyzer_thread = threading.Thread(target=emotion_worker, args=(args.interval,))
+    analyzer_thread.daemon = True # 设置为守护线程，主线程死它就死
+    analyzer_thread.start()
+
     out_data = []
-    last_analysis_time = 0
-    last_result = None
+
     prev_time = time.time()
 
     try:
@@ -175,29 +225,14 @@ def main():
             if not ret:
                 print("[WARN] Failed to read frame")
                 break
+            
+            with frame_lock:
+                shared_frame = frame
 
-            current_time = time.time()
 
-            # 每隔 interval 秒分析一次
-            if current_time - last_analysis_time >= args.interval:
-                result = analyze_frame(frame)
-                if result is not None:
-                    last_result = result
-                    record = {
-                        'timestamp': time.time(),
-                        'dominant_emotion': result.get('dominant_emotion'),
-                        'emotions': result.get('emotion', {})
-                    }
-                    out_data.append(record)
-
-                    # 终端打印
-                    top3 = dict(sorted(record['emotions'].items(), key=lambda x: -x[1])[:3])
-                    print(f"[{len(out_data):03d}] {record['dominant_emotion']:>8s}  |  {top3}")
-
-                last_analysis_time = current_time
 
             # 用最近一次结果绘制画面
-            frame = draw_results(frame, last_result)
+            frame = draw_results(frame, shared_result)
 
             # FPS
             fps = 1.0 / (time.time() - prev_time + 0.001)
@@ -211,6 +246,7 @@ def main():
             key = cv2.waitKey(1) & 0xFF
             if key == ord('q'):
                 print("\n[INFO] Quitting...")
+                is_running = False
                 break
             elif key == ord('s'):
                 filename = f"screenshot_{time.strftime('%Y%m%d_%H%M%S')}.png"
@@ -219,6 +255,7 @@ def main():
 
     except KeyboardInterrupt:
         print("\n[INFO] Interrupted by user")
+        is_running = False
     finally:
         cap.release()
         cv2.destroyAllWindows()
