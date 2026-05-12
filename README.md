@@ -31,8 +31,8 @@ Desktop_Pet/
 │   │   └── executor.py
 │   │
 │   └── comm/                  # communicate with Pi
-│       ├── client.py
-│       └── protocol.py
+│       ├── **api_server.py**      # receive json from pi, disposal pc+pi fusion state json
+│       └── **pc_client.py**       # get app usage data(pc state json)
 │
 ├── pi/                        #raspberry pi
 │   ├── main.py
@@ -55,8 +55,7 @@ Desktop_Pet/
 │   │   └── mode_manager.py
 │   │
 │   └── comm/                  # communicate with PC/esp32
-│       ├── pc_client.py
-│       └── esp32_client.py
+│       ├── **pi_post.py**         # post pi fusion state to pc
 │
 ├── esp32/                     # underlying control（C++/Arduino）
 │   ├── main/
