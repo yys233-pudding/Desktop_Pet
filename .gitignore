@@ -1,0 +1,43 @@
+# ── 敏感信息 / Secrets ──────────────────────────────────────────────────────
+.env
+*.json.key
+*credentials*.json
+service_account*.json
+
+# Google Application Credentials (GCP 服务账号)
+*.json
+
+# ── Python ───────────────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+venv/
+env/
+.venv/
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# ── 测试 / Tests ──────────────────────────────────────────────────────────────
+# 注意: 测试代码本身可以提交，但测试产生的 artifacts 不提交
+.pytest_cache/
+*.coverage
+htmlcov/
+
+# ── 学习文档 / Learning Docs (个人笔记，不上传) ──────────────────────────────
+docs/learning_notes/
+repro_bug.py
+
+# ── 系统文件 ──────────────────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+*.log
+
+# ── IDE ───────────────────────────────────────────────────────────────────────
+.vscode/settings.json
+.idea/
+*.swp
+*.swo

@@ -1,0 +1,38 @@
+# Desktop Pet LLM — 依赖清单
+# 安装命令：pip install -r requirements.txt
+
+# ── 核心 LLM SDK ───────────────────────────────────────────────────────────────
+openai>=1.0.0                # OpenAI 兼容接口（MiniMax 直接调用 / LangGraph 底层）
+anthropic                    # Anthropic Claude API (demo.py, LLM_PROVIDER=claude)
+# google-genai>=1.0.0        # 已停用：原 Vertex AI 方案
+
+# ── LangGraph Agent（pc/ 目录使用）──────────────────────────────────────────
+langgraph>=0.2.0
+langchain-openai>=0.1.0
+langchain-core>=0.2.0
+
+# ── 容错与重试 (Fault Tolerance) ─────────────────────────────────────────────
+tenacity>=8.2.0              # 指数退避重试 (Exponential Backoff)
+
+# ── 环境变量管理 ──────────────────────────────────────────────────────────────
+python-dotenv>=1.0.0         # 从 .env 文件加载环境变量
+
+# ── HTTP 通信（与 Raspberry Pi 通信）────────────────────────────────────────
+requests>=2.31.0
+
+# ── FastAPI 服务器（server.py，接收 Pi 推送）─────────────────────────────────
+fastapi>=0.110.0
+uvicorn>=0.29.0
+
+# ── 测试框架 ──────────────────────────────────────────────────────────────────
+pytest>=7.4.0
+pytest-asyncio>=0.21.0       # 支持 async 测试用例
+
+# ── 语音模块 ─────────────────────────────────────────────────────────────────
+edge-tts                     # TTS 文字转语音，云端合成，中文效果好（需要网络）
+pyttsx3                      # TTS 离线降级方案（无网络时使用）
+openai-whisper               # STT 语音转文字（Whisper 本地推理）
+sounddevice                  # 麦克风录音
+soundfile                    # 音频文件读写
+numpy                        # 音频数据处理
+

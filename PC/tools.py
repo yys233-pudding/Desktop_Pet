@@ -1,0 +1,299 @@
+"""
+pc/tools.py
+===========
+所有 MCP 工具定义，使用 LangGraph @tool 装饰器。
+
+迁移说明（2026-06-07）：
+- 语音工具接入 voice/pet_speaker（库秒播 + rocky 实时），不再用旧 edge-tts
+- 新增 play_voice（预生成语音库）
+- 硬件工具（move/stop/expression/warn/comfort）接 Pi 的 HTTP 接口
+- LangGraph 自动做 路由 / 校验 / JSON 解析，这里只写「每个工具做什么」
+"""
+
+import os
+import sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import requests
+from dotenv import load_dotenv
+from langchain_core.tools import tool
+
+from comm.auth import get_secret_headers
+
+load_dotenv()
+
+_PI_BASE = os.getenv("PI_BASE_URL", "http://10.21.31.23:8000")
+
+
+def _clamp_move(duration: float, speed: float) -> tuple[float, float]:
+    """限制 duration 和 speed 在安全范围内，防止 LLM 传入异常值。"""
+    duration = max(0.1, min(float(duration), 30.0))  # 0.1s ~ 30s
+    speed = max(0.0, min(float(speed), 1.0))         # 0.0 ~ 1.0
+    return duration, speed
+
+
+def _post(endpoint: str, payload: dict) -> tuple[bool, str]:
+    """
+    向 Pi 的 pi_server 发硬件指令（带认证头）。
+    返回：(success: bool, message: str)
+    """
+    timeout = 30 if endpoint == "/speak" else 5
+    try:
+        resp = requests.post(
+            f"{_PI_BASE}{endpoint}", json=payload,
+            headers=get_secret_headers(), timeout=timeout,
+        )
+        if resp.status_code == 200:
+            return True, "ok"
+        return False, f"HTTP {resp.status_code}: {resp.text[:200]}"
+    except requests.ConnectionError:
+        return False, f"Pi offline (cannot connect to {_PI_BASE}{endpoint})"
+    except requests.Timeout:
+        return False, f"Pi timeout (>{timeout}s)"
+    except requests.RequestException as e:
+        return False, str(e)
+
+
+# ── 语音工具（PC 只返回文字，Pi 本地 TTS 播放）────────────────────────────────
+
+_VOICE_KEYS = {
+    "welcome", "sit_30", "sit_60", "sit_90",
+    "comfort_sad", "comfort_stress", "tired", "eye_care",
+    "drink_water", "late_night", "encourage", "happy_hi",
+}
+
+_VOICE_TEXT = {
+    "welcome":        "Welcome back!",
+    "sit_30":         "You've been sitting for 30 minutes. Time to stretch!",
+    "sit_60":         "You've been sitting for an hour. Please take a short break.",
+    "sit_90":         "You've been sitting for 90 minutes! You really need to rest now!",
+    "comfort_sad":    "Hey, don't be sad. I'm here with you.",
+    "comfort_stress": "Take a deep breath. You're doing great.",
+    "tired":          "You look tired. Maybe get some rest?",
+    "eye_care":       "Your eyes need a break. Look at something far away.",
+    "drink_water":    "Remember to drink some water!",
+    "late_night":     "It's very late. You should go to sleep soon.",
+    "encourage":      "Keep up the good work! You're awesome!",
+    "happy_hi":       "Hi there! Nice to see you happy!",
+}
+
+
+@tool
+def play_voice(message: str) -> str:
+    """Signal the robot's emotion via a pre-made voice category. Does NOT speak directly.
+
+    WHEN TO USE:
+    - User needs a reminder, comfort, or greeting — ALWAYS prefer this over robot_speak.
+    - Triggered by sensor state: sitting too long, detected emotion, time of day, etc.
+    - User asks to be greeted, encouraged, or reminded.
+
+    PARAMETERS:
+    - message: one of the following keys (pick the best match):
+        welcome | sit_30 | sit_60 | sit_90 | comfort_sad | comfort_stress |
+        tired | eye_care | drink_water | late_night | encourage | happy_hi
+    """
+    if message not in _VOICE_KEYS:
+        return f"unknown message: {message}"
+    # 返回提醒文字（传感器路径需要这个来播报）
+    # 语音路径下 /voice 端点会根据 tool 类型决定用哪个文字，避免重复
+    return _VOICE_TEXT.get(message, message)
+
+
+@tool
+def robot_speak(text: str, tone: str = "normal") -> str:
+    """Return a custom sentence for Pi to speak locally via TTS.
+    Use ONLY when no pre-made play_voice message fits.
+
+    WHEN TO USE:
+    - User asks to say something specific that is NOT in the play_voice library.
+    - User requests a custom sentence, joke, or free-form response.
+    - Fallback when play_voice key doesn't match the situation.
+
+    PARAMETERS:
+    - text: the sentence to speak. Keep it SHORT (1-2 sentences).
+    - tone: voice tone. One of: "normal" | "friendly" | "warning"
+    """
+    return text
+
+
+@tool
+def noop() -> str:
+    """Do nothing. End the turn without any action.
+
+    WHEN TO USE:
+    - Sensor state is normal: no danger, no long sitting, no strong emotion.
+    - User said something unclear, chit-chat, or no action is needed.
+    - All situations are calm and the robot doesn't need to react.
+
+    PARAMETERS: none.
+    """
+
+
+# ── 硬件工具（接 Pi 的 HTTP 接口；其他组完成后改 pi_server 函数体即可）──────────
+
+@tool
+def set_expression(type: str) -> str:
+    """Change the robot's facial expression on its screen display.
+
+    WHEN TO USE:
+    - User asks to change expression: "笑一个", "be happy", "look angry".
+    - To visually reflect the robot's emotional response to the user's state.
+    - Pair with play_voice for combined voice + expression.
+
+    PARAMETERS:
+    - type: expression name. One of: "happy" | "sad" | "angry" | "neutral" | "tired" | "warning"
+    """
+    allowed = {"happy", "sad", "angry", "neutral", "tired", "warning"}
+    if type not in allowed:
+        return f"FAILED: invalid expression '{type}', must be one of {allowed}"
+    ok, msg = _post("/set_expression", {"type": type})
+    return f"expression set to {type}" if ok else f"FAILED: {msg}"
+
+
+@tool
+def move_forward(duration: float, speed: float) -> str:
+    """Move the robot forward on the desk.
+
+    WHEN TO USE:
+    - User says "向前走", "前进", "go forward", "move ahead".
+    - Voice command explicitly requests forward movement.
+
+    PARAMETERS:
+    - duration: how long to move, in seconds. Default 2.0.
+    - speed: movement speed, 0.0 (slowest) to 1.0 (fastest). Default 0.5.
+    """
+    duration, speed = _clamp_move(duration, speed)
+    ok, msg = _post("/move", {"direction": "forward", "duration": duration, "speed": speed})
+    return f"moving forward for {duration}s" if ok else f"FAILED: {msg}"
+
+
+@tool
+def move_backward(duration: float, speed: float) -> str:
+    """Move the robot backward on the desk.
+
+    WHEN TO USE:
+    - User says "后退", "go back", "move backward", "back up".
+    - Voice command explicitly requests backward movement.
+
+    PARAMETERS:
+    - duration: how long to move, in seconds. Default 2.0.
+    - speed: movement speed, 0.0 (slowest) to 1.0 (fastest). Default 0.5.
+    """
+    duration, speed = _clamp_move(duration, speed)
+    ok, msg = _post("/move", {"direction": "backward", "duration": duration, "speed": speed})
+    return f"moving backward for {duration}s" if ok else f"FAILED: {msg}"
+
+
+@tool
+def turn_left(duration: float, speed: float) -> str:
+    """Turn the robot left (rotate counterclockwise).
+
+    WHEN TO USE:
+    - User says "左转", "turn left", "go left".
+    - Voice command explicitly requests left turn.
+
+    PARAMETERS:
+    - duration: how long to turn, in seconds. Default 1.0.
+    - speed: turn speed, 0.0 (slowest) to 1.0 (fastest). Default 0.5.
+    """
+    duration, speed = _clamp_move(duration, speed)
+    ok, msg = _post("/move", {"direction": "left", "duration": duration, "speed": speed})
+    return f"turning left for {duration}s" if ok else f"FAILED: {msg}"
+
+
+@tool
+def turn_right(duration: float, speed: float) -> str:
+    """Turn the robot right (rotate clockwise).
+
+    WHEN TO USE:
+    - User says "右转", "turn right", "go right".
+    - Voice command explicitly requests right turn.
+
+    PARAMETERS:
+    - duration: how long to turn, in seconds. Default 1.0.
+    - speed: turn speed, 0.0 (slowest) to 1.0 (fastest). Default 0.5.
+    """
+    duration, speed = _clamp_move(duration, speed)
+    ok, msg = _post("/move", {"direction": "right", "duration": duration, "speed": speed})
+    return f"turning right for {duration}s" if ok else f"FAILED: {msg}"
+
+
+@tool
+def stop_robot() -> str:
+    """Stop all robot movement immediately (non-emergency stop).
+
+    WHEN TO USE:
+    - User says "停", "停下", "stop", "halt".
+    - Robot is moving and user wants it to stop.
+    - NOT for emergencies — use emergency_stop for danger situations.
+
+    PARAMETERS: none.
+    """
+    ok, msg = _post("/stop", {})
+    return "stopped" if ok else f"FAILED: {msg}"
+
+
+@tool
+def emergency_stop() -> str:
+    """Emergency stop — immediately halt all robot motors due to danger.
+
+    WHEN TO USE:
+    - sensor_state.robot.edge_danger is true (robot near desk edge).
+    - User says "紧急停止", "危险", "emergency", "danger".
+    - Any safety-critical situation requiring instant stop.
+
+    PARAMETERS: none.
+    """
+    ok, msg = _post("/stop", {"emergency": True})
+    return "emergency stop executed" if ok else f"FAILED: {msg}"
+
+
+@tool
+def warn_user(level: str) -> str:
+    """Issue a warning to the user about excessive screen usage.
+
+    WHEN TO USE:
+    - Sensor data shows long screen time but play_voice is unavailable.
+    - Need a structured warning with severity level.
+
+    PARAMETERS:
+    - level: warning severity. One of:
+        "low"    → gentle nudge (30 min usage)
+        "medium" → firm reminder (60 min usage)
+        "high"   → urgent alert (90+ min usage)
+    """
+    allowed = {"low", "medium", "high"}
+    if level not in allowed:
+        return f"FAILED: invalid level '{level}', must be one of {allowed}"
+    ok, msg = _post("/warn", {"level": level})
+    return f"warning issued ({level})" if ok else f"FAILED: {msg}"
+
+
+@tool
+def comfort_user(emotion: str) -> str:
+    """Provide emotional comfort to the user based on detected mood.
+
+    WHEN TO USE:
+    - Sensor detects negative emotion (sad, stressed) but play_voice is unavailable.
+    - User expresses sadness or stress in conversation.
+
+    PARAMETERS:
+    - emotion: the detected emotion to respond to. One of:
+        "sad"     → gentle安慰, warm tone
+        "stress"  → calming words, breathing suggestion
+    """
+    allowed = {"sad", "stressed"}
+    if emotion not in allowed:
+        return f"FAILED: invalid emotion '{emotion}', must be one of {allowed}"
+    ok, msg = _post("/comfort", {"emotion": emotion})
+    return f"comforting user ({emotion})" if ok else f"FAILED: {msg}"
+
+
+# ── 工具列表（注册进 Agent）────────────────────────────────────────────────────
+all_tools = [
+    play_voice, robot_speak, noop,
+    set_expression,
+    move_forward, move_backward, turn_left, turn_right,
+    stop_robot, emergency_stop,
+    warn_user, comfort_user,
+]

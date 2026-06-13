@@ -1,0 +1,6 @@
+fastapi
+uvicorn
+edge-tts
+pyttsx3
+requests
+python-dotenv
