@@ -1,18 +1,18 @@
 """
 pi_server.py
 ============
-运行在 Raspberry Pi 上的服务端。
-它作为一个执行节点（Hardware Executor），监听 PC 端（通过 mcp/executor.py）发来的 HTTP 指令，
-从而控制真实的硬件（如播放声音、控制电机移动、改变屏幕表情等）。
+Server running on Raspberry Pi.
+Acts as an execution node (Hardware Executor), listening for HTTP commands from the PC
+(via mcp/executor.py) to control real hardware (play sound, control motors, change screen expressions, etc.).
 
-启动方式：
+How to start:
     uvicorn pi_server:app --host 0.0.0.0 --port 8000
 
-TTS 依赖安装（在 Pi 上）：
-    # 方案 A：espeak-ng（本地离线，优先推荐，无需网络）
+TTS dependency installation (on Pi):
+    # Option A: espeak-ng (local offline, recommended, no network needed)
     sudo apt-get install -y espeak-ng
 
-    # 方案 B：edge-tts + mpg123（云端合成，中文效果更好，需要网络）
+    # Option B: edge-tts + mpg123 (cloud synthesis, better quality, needs network)
     pip install edge-tts
     sudo apt-get install -y mpg123
 """
@@ -32,7 +32,7 @@ from typing import Literal
 
 from comm.auth import verify_secret, SECRET_HEADER
 
-# ── 日志配置 ──────────────────────────────────────────────────────────────────
+# ── Logging Configuration ───────────────────────────────────────────────────
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s  [Pi] %(levelname)-8s  %(message)s",
@@ -40,14 +40,14 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# ── FastAPI 应用 ──────────────────────────────────────────────────────────────
+# ── FastAPI Application ────────────────────────────────────────────────────
 app = FastAPI(title="Pi Hardware Server", version="1.0.0")
 
 
-# ── 认证中间件 ───────────────────────────────────────────────────────────────
+# ── Auth Middleware ─────────────────────────────────────────────────────────
 @app.middleware("http")
 async def auth_middleware(request: Request, call_next):
-    """所有 POST 请求必须携带 X-Pet-Secret 头。GET / 健康检查放行。"""
+    """All POST requests must carry the X-Pet-Secret header. GET / health check is allowed."""
     if request.method == "POST":
         secret = request.headers.get(SECRET_HEADER)
         if not verify_secret(secret):
@@ -58,14 +58,14 @@ async def auth_middleware(request: Request, call_next):
     return await call_next(request)
 
 
-# ── Request Models（枚举校验 + 参数边界）─────────────────────────────────────
+# ── Request Models (enum validation + parameter bounds) ─────────────────────
 class SpeakRequest(BaseModel):
     text: str
     tone: Literal["normal", "friendly", "warning"] = "normal"
 
     def __init__(self, **data):
         if "text" in data:
-            data["text"] = str(data["text"]).strip()[:500]  # 截断防注入
+            data["text"] = str(data["text"]).strip()[:500]  # Truncate to prevent injection
         super().__init__(**data)
 
 class MoveRequest(BaseModel):
@@ -92,41 +92,41 @@ class WarnRequest(BaseModel):
 class ComfortRequest(BaseModel):
     emotion: Literal["sad", "stressed"] = "sad"
 
-# ── 路由定义 ──────────────────────────────────────────────────────────────────
+# ── Route Definitions ───────────────────────────────────────────────────────
 
 @app.get("/")
 def health_check():
-    """根路径：用于网络存活检测 (如 PC 端 ping_pi)"""
+    """Root path: used for network liveness check (e.g., PC-side ping_pi)"""
     return {"status": "ok", "msg": "Pi Hardware Server is running"}
 
-# ── TTS 实现 ────────────────────────────────────────────────────────────────
+# ── TTS Implementation ─────────────────────────────────────────────────────
 
-# tone → espeak-ng 语速映射（默认语速 175 wpm）
+# tone → espeak-ng speed mapping (default speed 175 wpm)
 _ESPEAK_RATE = {"normal": 150, "friendly": 130, "warning": 175}
 
 
 def _speak_espeak(text: str, tone: str = "normal") -> None:
-    """用 espeak-ng 本地合成并播放（离线，最可靠）"""
+    """Synthesize and play locally with espeak-ng (offline, most reliable)"""
     rate = _ESPEAK_RATE.get(tone, 150)
-    # -v zh    → 中文语音
-    # -s <rate> → 语速 (words per minute)
-    # -a 180   → 音量 (0-200)
+    # -v zh    → Chinese voice
+    # -s <rate> → speed (words per minute)
+    # -a 180   → volume (0-200)
     result = subprocess.run(
         ["espeak-ng", "-v", "zh", "-s", str(rate), "-a", "180", text],
         capture_output=True,
     )
     if result.returncode != 0:
-        raise RuntimeError(f"espeak-ng 失败: {result.stderr.decode()}")
+        raise RuntimeError(f"espeak-ng failed: {result.stderr.decode()}")
 
 
 async def _speak_edge_async(text: str, tone: str = "normal") -> None:
-    """用 edge-tts 云端合成 → sox 加呆萌机器人音效 → 播放"""
-    import edge_tts  # 仅在需要时导入
+    """Cloud synthesis with edge-tts → sox adds cute robot sound effect → play"""
+    import edge_tts  # Import only when needed
 
-    # 模拟《挽救计划》洛基(Rocky)的声音：中性 + 和弦共鸣 + 合成质感
-    # 云希(男声)作底，靠 sox 升调中性化 + chorus 制造和弦叠加感
+    # Simulate Rocky's voice from "Project Hail Mary": neutral + chord resonance + synthetic texture
+    # Yunxi (male voice) as base, rely on sox pitch-shifting for neutralization + chorus for chord layering
     voice = os.getenv("TTS_VOICE", "zh-CN-YunxiNeural")
-    # 语速平稳偏慢（Rocky 说话沉稳）
+    # Slow and steady speech rate (Rocky speaks calmly)
     rate_map = {"normal": "-8%", "friendly": "-10%", "warning": "+2%"}
     vol_map  = {"normal": "+0%", "friendly": "+0%",  "warning": "+15%"}
     pitch_map = {"normal": "+0Hz", "friendly": "+0Hz", "warning": "+0Hz"}
@@ -147,21 +147,21 @@ async def _speak_edge_async(text: str, tone: str = "normal") -> None:
     try:
         await communicate.save(tmp_path)
 
-        # 用 sox 加呆萌机器人音效：
-        #   pitch 250   → 整体升调（更可爱）
-        #   echo 0.8 0.7 6 0.4 → 轻微金属回声（机器人感）
-        #   treble +3   → 增强高频（更清脆、Q弹）
+        # Use sox to add cute robot sound effect:
+        #   pitch 250   → overall pitch shift (cuter)
+        #   echo 0.8 0.7 6 0.4 → slight metallic echo (robot feel)
+        #   treble +3   → boost high frequencies (crisper, bouncy)
         has_sox = subprocess.run(
             ["which", "sox"], capture_output=True
         ).returncode == 0
 
         if has_sox:
-            # MP3 → WAV（sox 处理用）
+            # MP3 → WAV (for sox processing)
             subprocess.run(
                 ["mpg123", "-q", "-w", wav_path, tmp_path],
                 check=True, capture_output=True,
             )
-            # Rocky 音效链：升调中性化 → chorus(和弦/合唱叠加) → reverb(空间共鸣) → 高频清亮
+            # Rocky sound chain: pitch shift neutralization → chorus (chord layering) → reverb (spatial resonance) → high-freq clarity
             subprocess.run(
                 ["sox", wav_path, robot_path,
                  "pitch", "150",
@@ -172,13 +172,13 @@ async def _speak_edge_async(text: str, tone: str = "normal") -> None:
                  "gain", "-n", "-2"],
                 check=True, capture_output=True,
             )
-            # 播放处理后的音频
+            # Play processed audio
             subprocess.run(
                 ["aplay", robot_path],
                 check=True, capture_output=True,
             )
         else:
-            # 没有 sox 就直接播放原始音频
+            # No sox, play original audio directly
             subprocess.run(
                 ["mpg123", "-q", tmp_path],
                 check=True, capture_output=True,
@@ -193,78 +193,78 @@ async def _speak_edge_async(text: str, tone: str = "normal") -> None:
 
 def _tts(text: str, tone: str = "normal") -> dict:
     """
-    TTS 调度函数（显式依赖注入策略）：
-    1. 优先尝试 edge-tts（中文音质更好，需要网络 + mpg123）
-    2. 降级到 espeak-ng（本地离线，Pi 上预装）
+    TTS dispatch function (explicit dependency injection strategy):
+    1. Try edge-tts first (better Chinese quality, needs network + mpg123)
+    2. Fall back to espeak-ng (local offline, pre-installed on Pi)
     """
-    # 方案 A：edge-tts
+    # Option A: edge-tts
     try:
         import edge_tts  # noqa: F401
         result = subprocess.run(["which", "mpg123"], capture_output=True)
         if result.returncode == 0:
-            # edge-tts 是异步的，在同步路由中用 asyncio.run() 调用
+            # edge-tts is async; use asyncio.run() in sync route
             asyncio.run(_speak_edge_async(text, tone))
-            logger.info("[TTS] 使用 edge-tts 播放成功")
+            logger.info("[TTS] Played successfully with edge-tts")
             return {"status": "success", "engine": "edge-tts"}
     except ImportError:
-        logger.debug("[TTS] edge-tts 未安装，降级到 espeak-ng")
+        logger.debug("[TTS] edge-tts not installed, falling back to espeak-ng")
     except Exception as e:
-        logger.warning("[TTS] edge-tts 失败（%s），降级到 espeak-ng", e)
+        logger.warning("[TTS] edge-tts failed (%s), falling back to espeak-ng", e)
 
-    # 方案 B：espeak-ng
+    # Option B: espeak-ng
     try:
         _speak_espeak(text, tone)
-        logger.info("[TTS] 使用 espeak-ng 播放成功")
+        logger.info("[TTS] Played successfully with espeak-ng")
         return {"status": "success", "engine": "espeak-ng"}
     except FileNotFoundError:
         raise HTTPException(
             status_code=503,
-            detail="TTS 引擎不可用：请在 Pi 上安装 espeak-ng（sudo apt-get install -y espeak-ng）",
+            detail="TTS engine unavailable: please install espeak-ng on Pi (sudo apt-get install -y espeak-ng)",
         )
     except RuntimeError as e:
-        raise HTTPException(status_code=500, detail=f"espeak-ng 错误: {e}")
+        raise HTTPException(status_code=500, detail=f"espeak-ng error: {e}")
 
 
 @app.post("/speak")
 def handle_speak(req: SpeakRequest):
-    logger.info(f"🔊 执行语音播报 [{req.tone}]: {req.text}")
+    logger.info(f"🔊 Speaking [{req.tone}]: {req.text}")
     result = _tts(req.text, req.tone)
     return {"action": "speak", **result}
 
 @app.post("/move")
 def handle_move(req: MoveRequest):
-    logger.info(f"🤖 执行移动: 方向={req.direction}, 持续时间={req.duration}s, 速度={req.speed}")
-    # TODO: 在此处调用 Pi 上的电机驱动 GPIO 控制代码
+    logger.info(f"🤖 Moving: direction={req.direction}, duration={req.duration}s, speed={req.speed}")
+    # TODO: Call Pi motor driver GPIO control code here
     return {"status": "success", "action": "move"}
 
 @app.post("/stop")
 def handle_stop(req: StopRequest):
-    logger.info(f"⏹ 执行停止: 紧急={req.emergency}")
-    # TODO: 在此处调用电机刹车/停止逻辑
+    logger.info(f"⏹ Stopping: emergency={req.emergency}")
+    # TODO: Call motor brake/stop logic here
     return {"status": "success", "action": "stop"}
 
 @app.post("/set_expression")
 def handle_expression(req: ExpressionRequest):
-    logger.info(f"😀 设置表情: {req.type}")
-    # TODO: 在此处控制 Pi 上的屏幕（如 LCD/OLED/HDMI输出）切换表情图片
+    logger.info(f"😀 Setting expression: {req.type}")
+    # TODO: Control Pi screen (LCD/OLED/HDMI output) to switch expression image here
     return {"status": "success", "action": "set_expression"}
 
 @app.post("/warn")
 def handle_warn(req: WarnRequest):
-    logger.info(f"⚠️ 发出警告: 等级={req.level}")
-    # TODO: 播放警报音效或红灯闪烁
+    logger.info(f"⚠️ Issuing warning: level={req.level}")
+    # TODO: Play alert sound or flash red light
     return {"status": "success", "action": "warn"}
 
 @app.post("/comfort")
 def handle_comfort(req: ComfortRequest):
-    logger.info(f"💙 安抚用户: 对应情绪={req.emotion}")
-    # TODO: 播放柔和动画或治愈音效
+    logger.info(f"💙 Comforting user: emotion={req.emotion}")
+    # TODO: Play gentle animation or healing sound effect
     return {"status": "success", "action": "comfort"}
 
 if __name__ == "__main__":
     import uvicorn
-    # 注意：监听 0.0.0.0 以允许局域网/Tailscale访问，不能是 127.0.0.1
-    # 端口保持 8000，与 PC 端的 PI_ADDRESS 对应
+    # Note: listen on 0.0.0.0 to allow LAN/Tailscale access, must not be 127.0.0.1
+    # Port stays 8000, matching PI_ADDRESS on the PC side
     port = int(os.getenv("PORT", 8000))
     logger.info(f"Starting Pi Hardware Server on 0.0.0.0:{port}...")
     uvicorn.run("server:app", host="0.0.0.0", port=port, reload=True)

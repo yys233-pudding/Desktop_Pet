@@ -1,14 +1,14 @@
 """
 comm/auth.py
 ============
-Shared-secret 认证模块。
+Shared-secret authentication module.
 
-PC 和 Pi 之间通过 X-Pet-Secret 请求头互相验证。
-所有 HTTP 端点（pc/server.py、pi/server.py）都必须校验此 header。
+PC and Pi authenticate each other via the X-Pet-Secret request header.
+All HTTP endpoints (pc/server.py, pi/server.py) must validate this header.
 
-配置：
-    在 .env 中设置 PET_SECRET=你的密钥
-    PC 和 Pi 必须使用相同的密钥。
+Configuration:
+    Set PET_SECRET=your_secret_key in .env
+    PC and Pi must use the same secret key.
 """
 
 import os
@@ -24,12 +24,12 @@ SECRET_HEADER = "X-Pet-Secret"
 
 
 def get_secret_headers() -> dict[str, str]:
-    """返回包含 secret 的请求头（发送端用）。"""
+    """Return headers containing the secret (used by sender)."""
     return {SECRET_HEADER: PET_SECRET}
 
 
 def verify_secret(header_value: str | None) -> bool:
-    """校验请求头中的 secret 是否匹配（接收端用）。"""
+    """Verify that the secret in the request header matches (used by receiver)."""
     if not header_value:
         return False
     return header_value == PET_SECRET

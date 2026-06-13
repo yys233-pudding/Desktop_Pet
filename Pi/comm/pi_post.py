@@ -1,12 +1,12 @@
 """
 pi/comm/pi_post.py
 ==================
-树莓派端数据推送脚本（运行在 Pi 上）。
+Raspberry Pi-side data push script (runs on Pi).
 
-每隔 N 秒向 PC 的 api_server POST 一次状态数据，
-包含：情绪识别、安全检测、语音状态。
+Posts status data to PC's api_server every N seconds,
+containing: emotion recognition, safety detection, voice state.
 
-数据格式与 pc/server.py 中的 PiData Pydantic 模型完全对应：
+Data format corresponds exactly to the PiData Pydantic model in pc/server.py:
     {
         "device": str,
         "timestamp": float,
@@ -15,11 +15,11 @@ pi/comm/pi_post.py
         "voice":   {"user_speaking": bool, "last_command": str | null}
     }
 
-启动方式：
+How to start:
     python pi/comm/pi_post.py
 
-配置：
-    修改 PC_BASE_URL 为你的 PC 地址（Tailscale IP 或局域网 IP + 端口）。
+Configuration:
+    Change PC_BASE_URL to your PC address (Tailscale IP or LAN IP + port).
 """
 
 import os
@@ -30,36 +30,37 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 
 from comm.auth import get_secret_headers
 
-# ── 配置 ──────────────────────────────────────────────────────────────────────
+# ── Configuration ───────────────────────────────────────────────────────────
 PC_BASE_URL = os.getenv("PC_BASE_URL", "http://10.21.31.87:8000")
 UPLOAD_URL = f"{PC_BASE_URL}/pi/upload"
-SEND_INTERVAL = 10  # 每 N 秒发送一次（与 LLM 决策周期匹配）
+SEND_INTERVAL = 10  # Send every N seconds (matches LLM decision cycle)
 
 
 def build_sensor_data() -> dict:
     """
-    采集传感器数据并返回符合 PiData 格式的 dict。
-    当前为模拟数据，后续替换为真实传感器读取（摄像头情绪、超声波、麦克风等）。
+    Collect sensor data and return a dict conforming to PiData format.
+    Currently using mock data; replace with real sensor readings later
+    (camera emotion, ultrasonic, microphone, etc.).
     """
     return {
         "device": "raspberry_pi_01",
         "timestamp": time.time(),
 
-        # 情绪识别（来自 Vision 组的摄像头模块）
+        # Emotion recognition (from Vision group's camera module)
         "emotion": {
             "emotion": "tired",       # happy | sad | neutral | tired | angry | stressed
             "confidence": 0.91,
             "face_detected": True,
         },
 
-        # 安全检测（来自超声波/红外传感器）
+        # Safety detection (from ultrasonic/infrared sensor)
         "safety": {
             "edge_detected": False,
             "obstacle_detected": False,
             "safe_distance_cm": 24.5,
         },
 
-        # 语音状态（来自麦克风模块）
+        # Voice state (from microphone module)
         "voice": {
             "user_speaking": False,
             "last_command": "move forward",
@@ -68,9 +69,9 @@ def build_sensor_data() -> dict:
 
 
 def main():
-    print(f"[Pi Post] 启动数据推送 → {UPLOAD_URL}")
-    print(f"[Pi Post] 发送间隔: {SEND_INTERVAL}s")
-    print("[Pi Post] 按 Ctrl+C 停止")
+    print(f"[Pi Post] Starting data push → {UPLOAD_URL}")
+    print(f"[Pi Post] Send interval: {SEND_INTERVAL}s")
+    print("[Pi Post] Press Ctrl+C to stop")
     print("-" * 45)
 
     while True:
@@ -81,10 +82,10 @@ def main():
 
             emotion = data["emotion"]["emotion"]
             edge = data["safety"]["edge_detected"]
-            print(f"✅ 已发送 | emotion={emotion}, edge={edge} | 响应: {result}")
+            print(f"✅ Sent | emotion={emotion}, edge={edge} | response: {result}")
 
         except requests.RequestException as e:
-            print(f"❌ 发送失败: {e}")
+            print(f"❌ Send failed: {e}")
 
         time.sleep(SEND_INTERVAL)
 

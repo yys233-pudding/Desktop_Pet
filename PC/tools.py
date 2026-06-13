@@ -1,13 +1,13 @@
 """
 pc/tools.py
 ===========
-所有 MCP 工具定义，使用 LangGraph @tool 装饰器。
+All MCP tool definitions using LangGraph @tool decorator.
 
-迁移说明（2026-06-07）：
-- 语音工具接入 voice/pet_speaker（库秒播 + rocky 实时），不再用旧 edge-tts
-- 新增 play_voice（预生成语音库）
-- 硬件工具（move/stop/expression/warn/comfort）接 Pi 的 HTTP 接口
-- LangGraph 自动做 路由 / 校验 / JSON 解析，这里只写「每个工具做什么」
+Migration notes (2026-06-07):
+- Voice tools connected to voice/pet_speaker (library instant play + rocky real-time), no longer using old edge-tts
+- Added play_voice (pre-generated voice library)
+- Hardware tools (move/stop/expression/warn/comfort) connected to Pi's HTTP interface
+- LangGraph handles routing / validation / JSON parsing automatically; here we only write "what each tool does"
 """
 
 import os
@@ -26,7 +26,7 @@ _PI_BASE = os.getenv("PI_BASE_URL", "http://10.21.31.23:8000")
 
 
 def _clamp_move(duration: float, speed: float) -> tuple[float, float]:
-    """限制 duration 和 speed 在安全范围内，防止 LLM 传入异常值。"""
+    """Clamp duration and speed to safe ranges to prevent abnormal values from LLM."""
     duration = max(0.1, min(float(duration), 30.0))  # 0.1s ~ 30s
     speed = max(0.0, min(float(speed), 1.0))         # 0.0 ~ 1.0
     return duration, speed
@@ -34,8 +34,8 @@ def _clamp_move(duration: float, speed: float) -> tuple[float, float]:
 
 def _post(endpoint: str, payload: dict) -> tuple[bool, str]:
     """
-    向 Pi 的 pi_server 发硬件指令（带认证头）。
-    返回：(success: bool, message: str)
+    Send hardware command to Pi's pi_server (with auth header).
+    Returns: (success: bool, message: str)
     """
     timeout = 30 if endpoint == "/speak" else 5
     try:
@@ -54,7 +54,7 @@ def _post(endpoint: str, payload: dict) -> tuple[bool, str]:
         return False, str(e)
 
 
-# ── 语音工具（PC 只返回文字，Pi 本地 TTS 播放）────────────────────────────────
+# ── Voice Tools (PC only returns text, Pi plays TTS locally) ────────────────
 
 _VOICE_KEYS = {
     "welcome", "sit_30", "sit_60", "sit_90",
@@ -94,8 +94,8 @@ def play_voice(message: str) -> str:
     """
     if message not in _VOICE_KEYS:
         return f"unknown message: {message}"
-    # 返回提醒文字（传感器路径需要这个来播报）
-    # 语音路径下 /voice 端点会根据 tool 类型决定用哪个文字，避免重复
+    # Return reminder text (sensor path needs this for playback)
+    # Under voice path, /voice endpoint decides which text to use based on tool type to avoid duplication
     return _VOICE_TEXT.get(message, message)
 
 
@@ -129,7 +129,7 @@ def noop() -> str:
     """
 
 
-# ── 硬件工具（接 Pi 的 HTTP 接口；其他组完成后改 pi_server 函数体即可）──────────
+# ── Hardware Tools (connected to Pi's HTTP interface; other groups can modify pi_server function body) ──
 
 @tool
 def set_expression(type: str) -> str:
@@ -279,7 +279,7 @@ def comfort_user(emotion: str) -> str:
 
     PARAMETERS:
     - emotion: the detected emotion to respond to. One of:
-        "sad"     → gentle安慰, warm tone
+        "sad"     → gentle comfort, warm tone
         "stress"  → calming words, breathing suggestion
     """
     allowed = {"sad", "stressed"}
@@ -289,7 +289,7 @@ def comfort_user(emotion: str) -> str:
     return f"comforting user ({emotion})" if ok else f"FAILED: {msg}"
 
 
-# ── 工具列表（注册进 Agent）────────────────────────────────────────────────────
+# ── Tool List (registered with Agent) ───────────────────────────────────────
 all_tools = [
     play_voice, robot_speak, noop,
     set_expression,

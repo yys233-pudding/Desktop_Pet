@@ -1,19 +1,19 @@
 """
 start_pc.py
 ===========
-PC 一键启动脚本 — 同时启动主服务器 + 屏幕使用监控。
+PC one-click startup script — launches the main server + screen usage monitor.
 
-启动内容：
-    1. pc/server.py          → FastAPI 服务器（LLM 决策 + STT 识别）
-    2. pc/comm/pc_client.py  → 每 10 秒采集屏幕使用数据
+Startup contents:
+    1. pc/server.py          → FastAPI server (LLM decision + STT recognition)
+    2. pc/comm/pc_client.py  → Screen usage data collection every 10 seconds
 
-语音交互在 Pi 上运行（pi/voice_loop.py），不在 PC 上。
+Voice interaction runs on the Pi (pi/voice_loop.py), not on the PC.
 
-用法：
+Usage:
     venv\\Scripts\\activate
     python start_pc.py
 
-按 Ctrl+C 同时停止。
+Press Ctrl+C to stop all processes.
 """
 
 import os
@@ -22,13 +22,13 @@ import signal
 import subprocess
 import time
 
-# ── 进程管理 ──────────────────────────────────────────────────────────────────
+# ── Process Management ──────────────────────────────────────────────────────
 processes: list[subprocess.Popen] = []
 
 
 def cleanup(sig=None, frame=None):
-    """停止所有子进程。"""
-    print("\n[PC Start] 正在停止所有进程...")
+    """Stop all child processes."""
+    print("\n[PC Start] Stopping all processes...")
     for p in processes:
         if p.poll() is None:
             p.terminate()
@@ -37,7 +37,7 @@ def cleanup(sig=None, frame=None):
             p.wait(timeout=5)
         except subprocess.TimeoutExpired:
             p.kill()
-    print("[PC Start] 已停止。")
+    print("[PC Start] Stopped.")
     sys.exit(0)
 
 
@@ -49,40 +49,40 @@ def main():
     project_root = os.path.dirname(os.path.abspath(__file__))
 
     print("=" * 50)
-    print("  Desktop Pet — PC 一键启动")
+    print("  Desktop Pet — PC One-Click Startup")
     print("=" * 50)
 
-    # ── 1. 启动主服务器 (pc/server.py) ──
-    # server.py 的 startup 事件会自动拉起 voice_loop 后台线程
-    print("\n[1/2] 启动主服务器 (pc/server.py)...")
-    print("      → FastAPI 服务器")
-    print("      → 语音聊天循环 (VAD 自动模式)")
+    # ── 1. Start main server (pc/server.py) ──
+    # server.py startup event automatically launches voice_loop in background thread
+    print("\n[1/2] Starting main server (pc/server.py)...")
+    print("      → FastAPI server")
+    print("      → Voice chat loop (VAD auto mode)")
     p_server = subprocess.Popen(
         [sys.executable, "pc/server.py"],
         cwd=project_root,
     )
     processes.append(p_server)
-    time.sleep(2)  # 等服务器先启动
+    time.sleep(2)  # Wait for server to start first
 
-    # ── 2. 启动屏幕监控 (pc/comm/pc_client.py) ──
-    print("[2/2] 启动屏幕监控 (pc/comm/pc_client.py)...")
-    print("      → 每 10 秒采集当前应用 + 使用时长")
+    # ── 2. Start screen monitor (pc/comm/pc_client.py) ──
+    print("[2/2] Starting screen monitor (pc/comm/pc_client.py)...")
+    print("      → Collect current app + usage duration every 10s")
     p_client = subprocess.Popen(
         [sys.executable, "pc/comm/pc_client.py"],
         cwd=project_root,
     )
     processes.append(p_client)
 
-    print("\n[PC Start] 两个进程已启动，按 Ctrl+C 停止")
+    print("\n[PC Start] Two processes started, press Ctrl+C to stop")
     print("-" * 50)
 
-    # 等待任一进程退出
+    # Wait for any process to exit
     while True:
         for i, p in enumerate(processes):
             ret = p.poll()
             if ret is not None:
                 name = ["server.py", "pc_client.py"][i]
-                print(f"\n[PC Start] {name} 退出 (code={ret})")
+                print(f"\n[PC Start] {name} exited (code={ret})")
                 cleanup()
         time.sleep(1)
 

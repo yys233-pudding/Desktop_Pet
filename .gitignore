@@ -1,10 +1,10 @@
-# ── 敏感信息 / Secrets ──────────────────────────────────────────────────────
+# ── Secrets ─────────────────────────────────────────────────────────────────
 .env
 *.json.key
 *credentials*.json
 service_account*.json
 
-# Google Application Credentials (GCP 服务账号)
+# Google Application Credentials (GCP service account)
 *.json
 
 # ── Python ───────────────────────────────────────────────────────────────────
@@ -21,17 +21,17 @@ dist/
 build/
 .eggs/
 
-# ── 测试 / Tests ──────────────────────────────────────────────────────────────
-# 注意: 测试代码本身可以提交，但测试产生的 artifacts 不提交
+# ── Tests ───────────────────────────────────────────────────────────────────
+# Note: test code itself can be committed, but test artifacts should not be
 .pytest_cache/
 *.coverage
 htmlcov/
 
-# ── 学习文档 / Learning Docs (个人笔记，不上传) ──────────────────────────────
+# ── Learning Docs (personal notes, not uploaded) ────────────────────────────
 docs/learning_notes/
 repro_bug.py
 
-# ── 系统文件 ──────────────────────────────────────────────────────────────────
+# ── System Files ────────────────────────────────────────────────────────────
 .DS_Store
 Thumbs.db
 *.log

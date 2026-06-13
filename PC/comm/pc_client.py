@@ -1,21 +1,21 @@
 """
 pc/comm/pc_client.py
 ====================
-PC 端应用使用数据推送脚本（运行在 Windows PC 上）。
+PC-side app usage data push script (runs on Windows PC).
 
-每隔 N 秒采集当前活跃窗口的应用名和使用时长，
-POST 到 pc/server.py 的 /pc/upload 端点。
+Collects the current active window's app name and usage duration every N seconds,
+POSTs to pc/server.py's /pc/upload endpoint.
 
-功能：
-    - 获取当前前台窗口的应用名（Windows API）
-    - 追踪同一应用的连续使用时长
-    - 累计今日总使用时长（进程内记录，重启归零）
+Features:
+    - Get current foreground window's app name (Windows API)
+    - Track continuous usage duration of the same app
+    - Accumulate today's total usage duration (in-memory, resets on restart)
 
-启动方式：
+How to start:
     python pc/comm/pc_client.py
 
-注意：此脚本与 api_server 运行在同一台 PC 上，
-      使用 localhost:8000 即可。
+Note: This script runs on the same PC as api_server,
+      so localhost:8000 is sufficient.
 """
 
 import ctypes
@@ -29,17 +29,17 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 
 from comm.auth import get_secret_headers
 
-# ── 配置 ──────────────────────────────────────────────────────────────────────
+# ── Configuration ───────────────────────────────────────────────────────────
 API_URL = "http://localhost:8001/pc/upload"
-SEND_INTERVAL = 10  # 每 N 秒采集并发送一次
+SEND_INTERVAL = 10  # Collect and send every N seconds
 
-# ── Windows API ───────────────────────────────────────────────────────────────
+# ── Windows API ─────────────────────────────────────────────────────────────
 user32 = ctypes.windll.user32
 kernel32 = ctypes.windll.kernel32
 
 
 def _get_foreground_window_title() -> str:
-    """获取当前前台窗口的标题。"""
+    """Get the title of the current foreground window."""
     hwnd = user32.GetForegroundWindow()
     if not hwnd:
         return ""
@@ -52,16 +52,16 @@ def _get_foreground_window_title() -> str:
 
 
 def _get_foreground_process_name() -> str:
-    """获取当前前台窗口的进程名（如 'chrome', 'Code', 'WeChat'）。"""
+    """Get the process name of the current foreground window (e.g. 'chrome', 'Code', 'WeChat')."""
     hwnd = user32.GetForegroundWindow()
     if not hwnd:
         return "unknown"
 
-    # 获取进程 ID
+    # Get process ID
     pid = ctypes.wintypes.DWORD()
     user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
 
-    # 打开进程获取可执行文件名
+    # Open process to get executable name
     PROCESS_QUERY_INFORMATION = 0x0400
     PROCESS_VM_READ = 0x0010
     process_handle = kernel32.OpenProcess(
@@ -75,7 +75,7 @@ def _get_foreground_process_name() -> str:
         psapi = ctypes.windll.psapi
         psapi.GetModuleBaseNameW(process_handle, None, buf, 512)
         exe_name = buf.value
-        # 去掉 .exe 后缀，转小写
+        # Remove .exe suffix, convert to lowercase
         if exe_name.lower().endswith(".exe"):
             exe_name = exe_name[:-4]
         return exe_name if exe_name else "unknown"
@@ -85,10 +85,10 @@ def _get_foreground_process_name() -> str:
 
 def _window_title_to_app_name(title: str, process_name: str) -> str:
     """
-    从窗口标题和进程名推断友好应用名。
-    优先用进程名，再从标题提取更多信息。
+    Infer a friendly app name from window title and process name.
+    Prefers process name, then extracts more info from title.
     """
-    # 进程名 → 友好名映射
+    # Process name → friendly name mapping
     PROCESS_MAP = {
         "chrome": "Google Chrome",
         "firefox": "Firefox",
@@ -120,19 +120,19 @@ def _window_title_to_app_name(title: str, process_name: str) -> str:
     if process_name in PROCESS_MAP:
         return PROCESS_MAP[process_name]
 
-    # 尝试从窗口标题提取（格式通常是 "文档名 - 应用名"）
+    # Try to extract from window title (format is usually "Document Name - App Name")
     if " - " in title:
         app_part = title.rsplit(" - ", 1)[-1].strip()
         if app_part:
             return app_part
 
-    # 兜底：用进程名
+    # Fallback: use process name
     return process_name if process_name and process_name != "unknown" else "Desktop"
 
 
-# ── 状态追踪 ──────────────────────────────────────────────────────────────────
+# ── State Tracking ──────────────────────────────────────────────────────────
 class UsageTracker:
-    """追踪应用使用时长（连续 + 今日累计）。"""
+    """Track app usage duration (continuous + today's total)."""
 
     def __init__(self):
         self._current_app: str = "unknown"
@@ -143,35 +143,35 @@ class UsageTracker:
 
     def update(self) -> dict:
         """
-        采集当前应用状态，更新计时器，返回使用数据。
-        每次调用间隔应在 SEND_INTERVAL 秒左右。
+        Collect current app state, update timer, return usage data.
+        Each call interval should be around SEND_INTERVAL seconds.
         """
         now = time.time()
 
-        # 跨天重置
+        # Cross-day reset
         today = datetime.now().strftime("%Y-%m-%d")
         if today != self._today_date:
             self._today_total_seconds = 0.0
             self._today_date = today
 
-        # 获取当前前台应用
+        # Get current foreground app
         title = _get_foreground_window_title()
         process_name = _get_foreground_process_name()
         app_name = _window_title_to_app_name(title, process_name)
 
-        # 计算上次采样到现在的时间差
+        # Calculate time elapsed since last sample
         elapsed = now - self._last_update
         self._last_update = now
 
-        # 应用切换 → 重置连续计时
+        # App switch → reset continuous timer
         if app_name != self._current_app:
             self._current_app = app_name
             self._current_app_start = now
 
-        # 累加今日总使用时长（只要有前台窗口就在计时）
+        # Accumulate today's total usage (counting as long as there's a foreground window)
         self._today_total_seconds += elapsed
 
-        # 计算连续使用时长
+        # Calculate continuous usage duration
         continuous_seconds = now - self._current_app_start
 
         return {
@@ -181,17 +181,17 @@ class UsageTracker:
         }
 
 
-# ── 全局 tracker 实例 ─────────────────────────────────────────────────────────
+# ── Global tracker instance ────────────────────────────────────────────────
 _tracker = UsageTracker()
 
 
 def get_pc_app_usage() -> dict:
-    """获取当前 PC 应用使用信息（真实数据）。"""
+    """Get current PC app usage info (real data)."""
     return _tracker.update()
 
 
 def send_pc_data() -> None:
-    """采集数据并发送到服务器。"""
+    """Collect data and send to server."""
     try:
         pc_data = {
             "device": "pc_001",
@@ -210,37 +210,37 @@ def send_pc_data() -> None:
         if response.status_code == 200:
             usage = pc_data["app_usage"]
             print(f"  ✅ [{usage['current_app']}] "
-                  f"连续 {usage['continuous_time_minutes']}min | "
-                  f"今日 {usage['today_total_time_minutes']}min")
+                  f"continuous {usage['continuous_time_minutes']}min | "
+                  f"today {usage['today_total_time_minutes']}min")
         else:
             print(f"  ❌ HTTP {response.status_code}: {response.text[:200]}")
 
     except requests.ConnectionError as e:
-        print(f"  ❌ 连接失败: 服务器 {API_URL} 不可达")
-        print(f"     详情: {e}")
+        print(f"  ❌ Connection failed: server {API_URL} unreachable")
+        print(f"     Details: {e}")
     except requests.Timeout:
-        print(f"  ❌ 超时: {API_URL} 30s 内无响应")
+        print(f"  ❌ Timeout: {API_URL} no response within 30s")
     except requests.RequestException as e:
-        print(f"  ❌ 请求异常: {e}")
+        print(f"  ❌ Request exception: {e}")
 
 
-# ── 入口 ──────────────────────────────────────────────────────────────────────
+# ── Entry Point ─────────────────────────────────────────────────────────────
 if __name__ == "__main__":
     print("=" * 45)
-    print("  PC Client — 屏幕使用监控")
-    print(f"  服务器: {API_URL}")
-    print(f"  间隔:   {SEND_INTERVAL}s")
+    print("  PC Client — Screen Usage Monitor")
+    print(f"  Server: {API_URL}")
+    print(f"  Interval: {SEND_INTERVAL}s")
     print(f"  Secret: {get_secret_headers().get('X-Pet-Secret', '???')[:8]}...")
     print("=" * 45)
 
-    # 启动前检查服务器是否可达
+    # Check if server is reachable before starting
     import requests as _req
     try:
         r = _req.get(API_URL.replace("/pc/upload", "/"), timeout=5)
-        print(f"  ✅ 服务器在线: {r.json()}")
+        print(f"  ✅ Server online: {r.json()}")
     except Exception as e:
-        print(f"  ❌ 服务器不可达: {e}")
-        print(f"  请先启动 python pc/server.py 或 python start_pc.py")
+        print(f"  ❌ Server unreachable: {e}")
+        print(f"  Please start first: python pc/server.py or python start_pc.py")
 
     print("-" * 45)
     try:

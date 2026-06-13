@@ -12,16 +12,16 @@ def test_health_check():
 import subprocess
 
 def _has_espeak() -> bool:
-    """检查系统是否安装了 espeak-ng（仅 Pi 上有）"""
+    """Check if espeak-ng is installed on the system (only available on Pi)"""
     try:
         result = subprocess.run(["which", "espeak-ng"], capture_output=True)
         return result.returncode == 0
     except Exception:
         return False
 
-@pytest.mark.skipif(not _has_espeak(), reason="espeak-ng 未安装（仅 Raspberry Pi 上可用）")
+@pytest.mark.skipif(not _has_espeak(), reason="espeak-ng not installed (only available on Raspberry Pi)")
 def test_speak():
-    response = client.post("/speak", json={"text": "你好", "tone": "friendly"})
+    response = client.post("/speak", json={"text": "Hello", "tone": "friendly"})
     assert response.status_code == 200
     assert response.json()["status"] == "success"
 
