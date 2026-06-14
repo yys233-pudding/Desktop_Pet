@@ -74,7 +74,7 @@ async def auth_middleware(request: Request, call_next):
 # =====================================
 
 class EmotionState(BaseModel):
-    emotion: Literal["happy", "sad", "neutral", "tired", "angry", "stressed"]
+    emotion: Literal["happy", "sad", "neutral", "surprise", "fear", "disgust", "angry"]
     confidence: float
     face_detected: bool
 

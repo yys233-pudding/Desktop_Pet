@@ -84,8 +84,8 @@ class StopRequest(BaseModel):
     emergency: bool = False
 
 class ExpressionRequest(BaseModel):
-    type: Literal["happy", "sad", "angry", "neutral", "tired", "warning"] = "neutral"
-
+    type: Literal["happy", "sad", "angry", "neutral", "surprise", "fear", "disgust"] = "neutral"
+    
 class WarnRequest(BaseModel):
     level: Literal["low", "medium", "high"] = "low"
 

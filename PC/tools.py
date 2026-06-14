@@ -141,14 +141,13 @@ def set_expression(type: str) -> str:
     - Pair with play_voice for combined voice + expression.
 
     PARAMETERS:
-    - type: expression name. One of: "happy" | "sad" | "angry" | "neutral" | "tired" | "warning"
+    - type: expression name. One of: "happy" | "sad" | "angry" | "neutral" | "surprise" | "fear" | "disgust"
     """
-    allowed = {"happy", "sad", "angry", "neutral", "tired", "warning"}
+    allowed = {"happy", "sad", "angry", "neutral", "surprise", "fear", "disgust"}
     if type not in allowed:
         return f"FAILED: invalid expression '{type}', must be one of {allowed}"
     ok, msg = _post("/set_expression", {"type": type})
     return f"expression set to {type}" if ok else f"FAILED: {msg}"
-
 
 @tool
 def move_forward(duration: float, speed: float) -> str:
