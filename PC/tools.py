@@ -133,12 +133,19 @@ def noop() -> str:
 
 @tool
 def set_expression(type: str) -> str:
-    """Change the robot's facial expression on its screen display.
+    """Automatically switch the expression image on the Raspberry Pi's screen
+    based on the user's PC usage state (screen time, detected emotion, etc.).
+
+    Sends an HTTP POST to the Pi server, which renders the corresponding
+    expression PNG on the attached screen via related driver.
 
     WHEN TO USE:
-    - User asks to change expression: "笑一个", "be happy", "look angry".
-    - To visually reflect the robot's emotional response to the user's state.
-    - Pair with play_voice for combined voice + expression.
+    - Triggered by sensor fusion state, NOT by user voice command.
+    - continuous_time > 1800 (30 min sitting) → concerned / warning expression.
+    - continuous_time > 3600 (60 min) → tired / urging expression.
+    - emotion detected as "sad" / "stressed" → comforting expression.
+    - emotion detected as "happy" → cheerful expression.
+    - Paired with play_voice for combined voice + facial response.
 
     PARAMETERS:
     - type: expression name. One of: "happy" | "sad" | "angry" | "neutral" | "tired" | "warning"

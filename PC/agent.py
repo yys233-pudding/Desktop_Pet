@@ -53,7 +53,7 @@ STATE FORMAT (you will receive JSON like this):
 }
 
 Key fields:
-- emotion.emotion: happy | sad | neutral | tired | angry | stressed
+- emotion.emotion: happy | sad | neutral | fear | angry |
 - robot.edge_danger: true = EMERGENCY, stop immediately
 - usage.continuous_time: seconds of continuous screen use (1800=30min, 3600=60min, 5400=90min)
 
