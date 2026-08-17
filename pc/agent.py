@@ -1,11 +1,24 @@
 """
 pc/agent.py
 ===========
-LangGraph Agent definition.
+LangGraph Agent — explicit state machine version (no prebuilt wrapper).
 
-Uses create_react_agent to bind the LLM and all tools together.
-The LLM reads fusion state or voice commands → automatically decides which tool to call → tool executes automatically.
-No need to manually parse JSON or write if-else routing (LangGraph handles it internally).
+The agent is a hand-built StateGraph instead of create_react_agent:
+
+    START → llm ──(has tool_calls?)──→ tools ──→ llm → ... → END
+               └──(no tool call)──────────────────────────→ END
+
+- "llm" node:   prepends the system prompt and calls the model (tools bound)
+- "tools" node: executes every tool_call in the last AI message, appends ToolMessages
+- conditional edge: loops back to "llm" until the model stops calling tools
+
+Public interface is unchanged: run_agent() / run_chat() still return
+{"tool", "args", "result", "speak_text"}, so pc/server.py needs no changes.
+
+Migration notes (2026-08-17):
+- Replaced create_react_agent with explicit StateGraph nodes (same ReAct loop)
+- Tool execution exceptions now surface as "FAILED: ..." ToolMessages, matching
+  the convention hardware tools already use, so reflection retry can detect them
 
 Migration notes (2026-06-07):
 - Prompt changed to "play_voice priority (rocky voice + emotion library) + robot_speak English fallback"
@@ -19,10 +32,13 @@ import sys
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from typing import Annotated, TypedDict
+
 from dotenv import load_dotenv
-from langchain_core.messages import trim_messages
+from langchain_core.messages import AIMessage, SystemMessage, ToolMessage, trim_messages
 from langchain_openai import ChatOpenAI
-from langgraph.prebuilt import create_react_agent
+from langgraph.graph import StateGraph, START, END
+from langgraph.graph.message import add_messages
 
 from pc.tools import all_tools
 from voice.tts import speak as tts_speak
@@ -143,9 +159,85 @@ llm = ChatOpenAI(
     timeout=30,             # Single request timeout 30 seconds
 )
 
-# ── Agent Creation ─────────────────────────────────────────────────────────
-agent = create_react_agent(llm, all_tools, prompt=SYSTEM_PROMPT)
-chat_agent = create_react_agent(llm, all_tools, prompt=CHAT_SYSTEM_PROMPT)
+# ── State Machine Agent (explicit StateGraph, replaces create_react_agent) ──
+#
+# Graph topology:
+#     START → llm ──(tool_calls?)──→ tools ──→ llm → ... → END
+#                └──(no tool call)─────────────────────────→ END
+
+class AgentState(TypedDict):
+    """Graph state: the running message list.
+    add_messages appends node outputs instead of overwriting, and coerces
+    ("user", "...") style tuples into proper Message objects."""
+    messages: Annotated[list, add_messages]
+
+
+# Tool registry for the tools node (name → tool object)
+_tools_by_name = {t.name: t for t in all_tools}
+
+# Bind tool schemas to the LLM so it can emit tool_calls
+_llm_with_tools = llm.bind_tools(all_tools)
+
+# Bound on the llm ⇄ tools loop: each round costs 2 graph steps,
+# so 10 allows ~5 tool rounds before GraphRecursionError (caught → noop fallback)
+_GRAPH_CONFIG = {"recursion_limit": 10}
+
+
+def _make_llm_node(system_prompt: str):
+    """Build the 'llm' node for a given system prompt."""
+    def llm_node(state: AgentState) -> dict:
+        messages = [SystemMessage(content=system_prompt)] + list(state["messages"])
+        response = _llm_with_tools.invoke(messages)
+        return {"messages": [response]}
+    return llm_node
+
+
+def _tool_node(state: AgentState) -> dict:
+    """Execute every tool_call in the last AI message, append ToolMessages.
+
+    Errors are returned as "FAILED: ..." content (not raised), matching the
+    convention hardware tools already use, so _is_tool_failed can detect them.
+    """
+    last = state["messages"][-1]
+    results = []
+    for tc in getattr(last, "tool_calls", None) or []:
+        tool = _tools_by_name.get(tc["name"])
+        if tool is None:
+            content = f"FAILED: unknown tool '{tc['name']}'"
+        else:
+            try:
+                content = tool.invoke(tc.get("args") or {})
+            except Exception as e:
+                content = f"FAILED: {e}"
+        results.append(ToolMessage(
+            content="" if content is None else str(content),
+            tool_call_id=tc["id"],
+            name=tc["name"],
+        ))
+    return {"messages": results}
+
+
+def _route_after_llm(state: AgentState) -> str:
+    """Conditional edge: AI message with tool_calls → 'tools'; otherwise END."""
+    last = state["messages"][-1]
+    if isinstance(last, AIMessage) and last.tool_calls:
+        return "tools"
+    return END
+
+
+def _build_agent(system_prompt: str):
+    """Assemble and compile the state machine for one system prompt."""
+    graph = StateGraph(AgentState)
+    graph.add_node("llm", _make_llm_node(system_prompt))
+    graph.add_node("tools", _tool_node)
+    graph.add_edge(START, "llm")
+    graph.add_conditional_edges("llm", _route_after_llm, {"tools": "tools", END: END})
+    graph.add_edge("tools", "llm")
+    return graph.compile()
+
+
+agent = _build_agent(SYSTEM_PROMPT)
+chat_agent = _build_agent(CHAT_SYSTEM_PROMPT)
 
 # ── Token Management: Chat History Truncator ───────────────────────────────
 # Automatically truncates by token count, keeping recent messages to prevent overflow
@@ -190,23 +282,24 @@ def _strip_think_tags(text: str) -> str:
 
 
 def _extract_action(result: dict) -> dict:
-    """Extract tool call info and LLM final reply from LangGraph messages."""
+    """Extract tool call info and LLM final reply from the graph's message state."""
     tool_name = "noop"
     tool_args = {}
     tool_result = ""
     llm_text = ""  # LLM final text reply (not tool return value)
 
     for msg in result.get("messages", []):
-        if hasattr(msg, "tool_calls") and msg.tool_calls:
+        if isinstance(msg, AIMessage) and msg.tool_calls:
             tc = msg.tool_calls[0]
             tool_name = tc.get("name", "noop")
             tool_args = tc.get("args", {})
-        if hasattr(msg, "content") and hasattr(msg, "name"):
+        # Tool execution output (only ToolMessage counts — a Human/AI message
+        # must not overwrite it, or FAILED: detection breaks)
+        if isinstance(msg, ToolMessage):
             tool_result = str(msg.content)
         # Capture LLM final text reply (last AIMessage without tool_calls)
-        if hasattr(msg, "type") and msg.type == "ai" and not getattr(msg, "tool_calls", None):
-            if msg.content:
-                llm_text = str(msg.content)
+        if isinstance(msg, AIMessage) and not msg.tool_calls and msg.content:
+            llm_text = str(msg.content)
 
     # Clean think tags and emoji
     llm_text = _strip_emoji(_strip_think_tags(llm_text))
@@ -249,7 +342,7 @@ def _run_with_reflection(target_agent, messages: list, max_retries: int = 1) -> 
 
     for attempt in range(1 + max_retries):
         try:
-            result = target_agent.invoke({"messages": messages})
+            result = target_agent.invoke({"messages": messages}, config=_GRAPH_CONFIG)
             last_action = _extract_action(result)
         except Exception as e:
             logger.error("[Agent] Call exception (attempt %d): %s", attempt + 1, e)

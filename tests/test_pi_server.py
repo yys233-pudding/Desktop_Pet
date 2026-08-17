@@ -1,8 +1,10 @@
 import pytest
 from fastapi.testclient import TestClient
 from pi.server import app
+from comm.auth import get_secret_headers
 
-client = TestClient(app)
+# All POST endpoints require the X-Pet-Secret header (see auth middleware)
+client = TestClient(app, headers=get_secret_headers())
 
 def test_health_check():
     response = client.get("/")
@@ -49,3 +51,9 @@ def test_comfort():
     response = client.post("/comfort", json={"emotion": "sad"})
     assert response.status_code == 200
     assert response.json()["status"] == "success"
+
+def test_post_without_secret_rejected():
+    """POST without X-Pet-Secret must be rejected by the auth middleware."""
+    anon = TestClient(app)
+    response = anon.post("/stop", json={"emergency": False})
+    assert response.status_code == 401

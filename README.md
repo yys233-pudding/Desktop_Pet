@@ -62,7 +62,7 @@ Sensor data (emotion / screen time / edge detection)
 | File | Purpose |
 |------|---------|
 | [pc/server.py](pc/server.py) | **FastAPI server (port 8001).** The central hub. Receives sensor data from Pi (`POST /pi/upload`) and screen usage from PC (`POST /pc/upload`), fuses them into a unified state, and triggers the LangGraph agent for decisions. Also exposes `POST /voice` for voice chat and `POST /transcribe` for STT (audio → text via Whisper). Loads/saves chat history to `chat_history.json`. |
-| [pc/agent.py](pc/agent.py) | **LangGraph agent definition.** Creates two agents via `create_react_agent`: (1) `agent` for sensor-driven decisions (state → tool call), (2) `chat_agent` for voice conversations (with memory). Contains the System Prompt that defines decision priorities (emergency stop > long sitting > emotion response > noop). Includes retry + reflection logic: if a tool fails, injects failure context and lets LLM try a different approach. 30s timeout guard. |
+| [pc/agent.py](pc/agent.py) | **LangGraph agent definition.** Two agents built as explicit `StateGraph` state machines — an `llm` node ⇄ `tools` node loop with a conditional edge, no `create_react_agent` prebuilt wrapper: (1) `agent` for sensor-driven decisions (state → tool call), (2) `chat_agent` for voice conversations (with memory). Contains the System Prompt that defines decision priorities (emergency stop > long sitting > emotion response > noop). Includes retry + reflection logic: if a tool fails, injects failure context and lets LLM try a different approach. 30s timeout guard. |
 | [pc/tools.py](pc/tools.py) | **MCP tool definitions** using LangGraph `@tool` decorator. Defines all tools the LLM can call: `play_voice` (12 pre-made voice categories), `robot_speak` (custom TTS fallback), `noop`, `set_expression`, `move_forward/backward`, `turn_left/right`, `stop_robot`, `emergency_stop`, `warn_user`, `comfort_user`. Hardware tools POST to Pi's endpoints with auth headers. |
 
 #### 3. Voice — `voice/`
@@ -396,7 +396,7 @@ LLM-Pet-Test/
 | 文件 | 用途 |
 |------|------|
 | [pc/server.py](pc/server.py) | **FastAPI 服务器（端口 8001）。** 中枢调度。接收 Pi 传感器数据（`POST /pi/upload`）和 PC 屏幕使用数据（`POST /pc/upload`），融合为统一状态后触发 LangGraph Agent 决策。还提供 `POST /voice`（语音聊天）和 `POST /transcribe`（音频转文字）。对话历史持久化到 `chat_history.json`。 |
-| [pc/agent.py](pc/agent.py) | **LangGraph Agent 定义。** 通过 `create_react_agent` 创建两个 Agent：(1) `agent` 用于传感器驱动决策（状态→工具调用），(2) `chat_agent` 用于语音对话（带记忆）。包含 System Prompt，定义决策优先级（紧急停止 > 久坐提醒 > 情绪响应 > 不动作）。内置反思重试逻辑：工具失败后注入失败信息让 LLM 换策略。30 秒超时保护。 |
+| [pc/agent.py](pc/agent.py) | **LangGraph Agent 定义。** 用显式 `StateGraph` 状态机手工搭建两个 Agent（`llm` 节点 ⇄ `tools` 节点循环 + 条件边，不再使用 `create_react_agent` 预制封装）：(1) `agent` 用于传感器驱动决策（状态→工具调用），(2) `chat_agent` 用于语音对话（带记忆）。包含 System Prompt，定义决策优先级（紧急停止 > 久坐提醒 > 情绪响应 > 不动作）。内置反思重试逻辑：工具失败后注入失败信息让 LLM 换策略。30 秒超时保护。 |
 | [pc/tools.py](pc/tools.py) | **MCP 工具定义**，使用 LangGraph `@tool` 装饰器。定义 LLM 可调用的所有工具：`play_voice`（12 种预设语音类别）、`robot_speak`（自定义 TTS 兜底）、`noop`、`set_expression`、`move_forward/backward`、`turn_left/right`、`stop_robot`、`emergency_stop`、`warn_user`、`comfort_user`。硬件工具通过 HTTP POST 发送到 Pi 并携带认证头。 |
 
 #### 3. 语音模块 — `voice/`
