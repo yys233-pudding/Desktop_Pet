@@ -1,5 +1,5 @@
 """
-pc/agent.py
+PC/agent.py
 ===========
 LangGraph Agent definition.
 
@@ -24,7 +24,7 @@ from langchain_core.messages import trim_messages
 from langchain_openai import ChatOpenAI
 from langgraph.prebuilt import create_react_agent
 
-from pc.tools import all_tools
+from PC.tools import all_tools
 from voice.tts import speak as tts_speak
 
 logger = logging.getLogger(__name__)
