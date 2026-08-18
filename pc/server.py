@@ -5,7 +5,7 @@ Desktop Pet LLM — FastAPI Server (LangGraph version)
 
 Data flow:
     Pi (every 10s) ──POST /pi/upload──→ api_server ──fusion──→ LLM Agent
-    PC (every 10s) ──POST /pc/upload──↗
+    PC (every 10s) ──POST /PC/upload──↗
 
 Fused state format (for LLM):
 {

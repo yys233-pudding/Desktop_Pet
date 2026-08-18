@@ -1,0 +1,225 @@
+"""
+test_lcd.py
+===========
+GC9A01 圆形 LCD 测试：显示 emoji/颜文字 + 触摸坐标。
+
+用法:
+    sudo python3 test_lcd.py
+    sudo python3 test_lcd.py --cycle  # 循环显示所有表情
+
+触摸屏幕会显示坐标，按 Ctrl+C 退出。
+"""
+
+from __future__ import annotations
+import argparse
+import mmap
+import os
+import struct
+import time
+from pathlib import Path
+from PIL import Image, ImageDraw, ImageFont
+import threading
+
+# ── Framebuffer 配置（跟你跑通的 hello 脚本一样）──
+FB_DEVICE = "/dev/fb0"
+FB_WIDTH_PATH = "/sys/class/graphics/fb0/virtual_size"
+
+# 触摸设备路径（测试时如果不对，改成实际的）
+TOUCH_DEVICE = "/dev/input/event2"  # 常见值，不对就改
+
+
+def _read_width_height() -> tuple[int, int]:
+    """读屏幕分辨率"""
+    text = Path(FB_WIDTH_PATH).read_text(encoding="utf-8").strip()
+    parts = tuple(int(p) for p in text.replace("x", ",").split(",") if p)
+    return parts[0], parts[1] if len(parts) > 1 else parts[0]
+
+
+def _load_font(size: int) -> ImageFont.ImageFont:
+    candidates = [
+        "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",      # 文泉驿正黑
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    ]
+    for font_path in candidates:
+        if os.path.exists(font_path):
+            return ImageFont.truetype(font_path, size=size)
+    print("[WARN] 用默认字体")
+    return ImageFont.load_default()
+
+
+def _rgb_to_rgb565(pixel: tuple[int, int, int]) -> int:
+    r, g, b = pixel
+    return ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3)
+
+
+def _write_image_to_fb(image: Image.Image) -> None:
+    """写入 framebuffer（跟你跑通的 hello 脚本一样）"""
+    width, height = image.size
+    fb_size = width * height * 2
+    with open(FB_DEVICE, "r+b") as fb:
+        screen = mmap.mmap(fb.fileno(), fb_size, access=mmap.ACCESS_WRITE)
+        try:
+            pixels = image.convert("RGB").load()
+            offset = 0
+            for y in range(height):
+                for x in range(width):
+                    struct.pack_into("<H", screen, offset, _rgb_to_rgb565(pixels[x, y]))
+                    offset += 2
+        finally:
+            screen.flush()
+            screen.close()
+
+
+# ── 颜文字 + emoji 映射 ──
+EMOJI_DATA = {
+    'happy':    ('o(*^▽^*)o', '😊'),
+    'sad':      ('o(╥﹏╥)o', '😢'),
+    'angry':    ('o(￣ヘ￣o#)', '😠'),
+    'surprise': ('o(〃＞＿＜〃)o', '😲'),
+    'fear':     ('o(≧口≦)o', '😨'),
+    'disgust':  ('o(＞﹏＜)o', '🤢'),
+    'neutral':  ('o(＿ ＿)o', '😐'),
+}
+
+
+def draw_emotion(emotion: str):
+    """在 LCD 上画表情"""
+    if emotion not in EMOJI_DATA:
+        emotion = 'neutral'
+    
+    kaomoji, emoji = EMOJI_DATA[emotion]
+    width, height = _read_width_height()
+
+    # 创建画布
+    img = Image.new("RGB", (width, height), (15, 15, 25))
+    draw = ImageDraw.Draw(img)
+
+    # 圆形中心
+    cx, cy = width // 2, height // 2
+    radius = min(width, height) // 2 - 8
+
+    # 画圆形边框
+    draw.ellipse((cx - radius, cy - radius, cx + radius, cy + radius),
+                 outline=(50, 50, 70), width=2)
+
+    # emoji（大字，上半部分）
+    emoji_font = _load_font(60)
+    emoji_bbox = draw.textbbox((0, 0), emoji, font=emoji_font)
+    emoji_w = emoji_bbox[2] - emoji_bbox[0]
+    draw.text((cx - emoji_w // 2, cy - 50), emoji, font=emoji_font, fill=(255, 255, 255))
+
+    # 颜文字（中字，中间）
+    kao_font = _load_font(22)
+    kao_bbox = draw.textbbox((0, 0), kaomoji, font=kao_font)
+    kao_w = kao_bbox[2] - kao_bbox[0]
+    draw.text((cx - kao_w // 2, cy + 15), kaomoji, font=kao_font, fill=(255, 255, 0))
+
+    # 标签（小字，底部）
+    label_font = _load_font(16)
+    label = emotion.upper()
+    label_bbox = draw.textbbox((0, 0), label, font=label_font)
+    label_w = label_bbox[2] - label_bbox[0]
+    draw.text((cx - label_w // 2, cy + 50), label, font=label_font, fill=(150, 150, 150))
+
+    # 刷新显示
+    _write_image_to_fb(img)
+
+
+# ── 触摸检测（后台线程）──
+def touch_listener():
+    """检测触摸并打印坐标"""
+    try:
+        import evdev
+        device = evdev.InputDevice(TOUCH_DEVICE)
+        print(f"[触摸] 设备: {device.name} ({TOUCH_DEVICE})")
+        
+        x, y = 0, 0
+        for event in device.read_loop():
+            if event.type == evdev.ecodes.EV_ABS:
+                if event.code == evdev.ecodes.ABS_X:
+                    x = event.value
+                elif event.code == evdev.ecodes.ABS_Y:
+                    y = event.value
+            elif event.type == evdev.ecodes.EV_KEY:
+                if event.code == evdev.ecodes.BTN_TOUCH:
+                    if event.value == 1:
+                        print(f"  👆 按下: x={x:4d}, y={y:4d}")
+                    else:
+                        print(f"  👆 松开: x={x:4d}, y={y:4d}")
+    except FileNotFoundError:
+        print(f"[触摸] 设备不存在: {TOUCH_DEVICE}")
+        print(f"[触摸] 试试: ls /dev/input/ 找 eventX")
+    except ImportError:
+        print("[触摸] 需要装 python3-evdev")
+        print("  sudo apt install python3-evdev -y")
+
+
+def find_touch_device() -> str:
+    """自动找触摸设备路径"""
+    try:
+        import evdev
+        for fname in sorted(os.listdir("/dev/input/")):
+            if not fname.startswith("event"):
+                continue
+            path = f"/dev/input/{fname}"
+            try:
+                dev = evdev.InputDevice(path)
+                caps = dev.capabilities().get(3, [])
+                if evdev.ecodes.ABS_X in caps and evdev.ecodes.ABS_Y in caps:
+                    dev.close()
+                    return path
+                dev.close()
+            except:
+                pass
+    except ImportError:
+        pass
+    return "/dev/input/event2"  # 默认
+
+
+# ── 主函数 ──
+def main():
+    global TOUCH_DEVICE
+
+    parser = argparse.ArgumentParser(description="LCD 显示 + 触摸测试")
+    parser.add_argument("--emotion", "-e", default="happy", help="显示哪个表情")
+    parser.add_argument("--cycle", "-c", action="store_true", help="循环显示所有")
+    args = parser.parse_args()
+
+    # 自动找触摸设备
+    TOUCH_DEVICE = find_touch_device()
+    
+    width, height = _read_width_height()
+    print(f"[LCD] 分辨率: {width}x{height}")
+    print(f"[触摸] 设备: {TOUCH_DEVICE}")
+    print("=" * 40)
+
+    # 启动触摸检测线程
+    touch_thread = threading.Thread(target=touch_listener, daemon=True)
+    touch_thread.start()
+
+    # 显示表情
+    if args.cycle:
+        emotions = list(EMOJI_DATA.keys())
+        i = 0
+        try:
+            while True:
+                emotion = emotions[i % len(emotions)]
+                print(f"[显示] {emotion}")
+                draw_emotion(emotion)
+                i += 1
+                time.sleep(2)
+        except KeyboardInterrupt:
+            print("\n[退出]")
+    else:
+        print(f"[显示] {args.emotion}")
+        draw_emotion(args.emotion)
+        try:
+            while True:
+                time.sleep(1)
+        except KeyboardInterrupt:
+            print("\n[退出]")
+
+
+if __name__ == "__main__":
+    main()
