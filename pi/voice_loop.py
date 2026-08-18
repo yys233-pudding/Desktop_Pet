@@ -28,7 +28,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from comm.auth import get_secret_headers
 
 # ── Configuration ───────────────────────────────────────────────────────────
-PC_BASE_URL = os.getenv("PC_BASE_URL", "http://10.21.31.87:8001")
+PC_BASE_URL = os.getenv("PC_BASE_URL", "").strip()
 PI_BASE_URL = os.getenv("PI_BASE_URL", "http://localhost:8000")
 TRANSCRIBE_URL = f"{PC_BASE_URL}/transcribe"
 VOICE_URL = f"{PC_BASE_URL}/voice"
@@ -292,6 +292,11 @@ def speak(text: str) -> bool:
 
 
 def main():
+    if not PC_BASE_URL:
+        print("  ❌ PC_BASE_URL is required.")
+        print("  Add PC_BASE_URL=http://<pc-ip>:8001 to the repository-root .env file.")
+        sys.exit(2)
+
     print("=" * 50)
     print("  🎙 Desktop Pet — Pi Voice Interaction")
     print(f"  PC server:  {PC_BASE_URL}")
