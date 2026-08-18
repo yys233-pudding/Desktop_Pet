@@ -146,7 +146,12 @@ IMPORTANT LANGUAGE RULE:
 IMPORTANT OUTPUT RULE:
 - Do NOT use emoji, emoticons, or special unicode characters in your responses.
 - Keep responses SHORT (1-2 sentences max) since they'll be spoken aloud by TTS.
-Call exactly ONE tool per response. If just chatting with no action needed, call noop.
+- For normal conversation, questions, calculations, and factual answers, respond
+  directly with text and do NOT call any tool (including noop or robot_speak).
+- Only call a tool when the user explicitly requests a robot action such as
+  moving, stopping, changing expression, or speaking through the robot.
+- When calling robot_speak, its text argument must always be a quoted string,
+  even when the content is a number.
 
 Available tools are the same as listed below.
 """.strip()
@@ -485,7 +490,11 @@ def run_chat(text: str, history: list[dict], sensor_state: dict | None = None) -
     # Build updated history
     updated = history + [
         {"role": "user", "content": text},
-        {"role": "assistant", "content": action.get("result", ""), "action": action},
+        {
+            "role": "assistant",
+            "content": action.get("speak_text") or action.get("result", ""),
+            "action": action,
+        },
     ]
     # Keep most recent 20 rounds (40 messages)
     if len(updated) > 40:
