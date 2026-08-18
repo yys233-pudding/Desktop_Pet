@@ -1,11 +1,11 @@
 """
-pc/server.py
+PC/server.py
 ============
 Desktop Pet LLM — FastAPI Server (LangGraph version)
 
 Data flow:
     Pi (every 10s) ──POST /pi/upload──→ api_server ──fusion──→ LLM Agent
-    PC (every 10s) ──POST /pc/upload──↗
+    PC (every 10s) ──POST /PC/upload──↗
 
 Fused state format (for LLM):
 {
@@ -18,9 +18,9 @@ Fused state format (for LLM):
 }
 
 How to start (from project root):
-    python pc/server.py
+    python PC/server.py
     # or
-    uvicorn pc.server:app --host 0.0.0.0 --port 8000 --reload
+    uvicorn PC.server:app --host 0.0.0.0 --port 8000 --reload
 """
 
 import json
@@ -38,7 +38,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from typing import Optional, Literal
 
-from pc.agent import run_agent, run_chat
+from PC.agent import run_agent, run_chat
 from comm.auth import verify_secret, SECRET_HEADER
 
 # ── Logging ─────────────────────────────────────────────────────────────────
@@ -429,4 +429,4 @@ if __name__ == "__main__":
     print("              POST /transcribe   (audio → text)")
     print("   Press Ctrl+C to stop")
     print("=" * 55)
-    uvicorn.run("pc.server:app", host="0.0.0.0", port=8001, reload=False)
+    uvicorn.run("PC.server:app", host="0.0.0.0", port=8001, reload=False)

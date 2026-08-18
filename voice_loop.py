@@ -4,7 +4,7 @@ voice_loop.py
 Voice chat loop — user speaks → Whisper recognition → Chat Agent with memory → TTS reply
 
 Two ways to run:
-    1. Embedded mode (recommended): pc/server.py auto-runs it in a background thread at startup
+    1. Embedded mode (recommended): PC/server.py auto-runs it in a background thread at startup
     2. Standalone mode: runs independently, communicates with server via HTTP POST
 
 Standalone run:
@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 PC_SERVER = "http://127.0.0.1:8000"
 
 
-# ── Embedded Mode (called by pc/server.py startup event) ────────────────────
+# ── Embedded Mode (called by PC/server.py startup event) ────────────────────
 def voice_loop_thread(
     get_history=None,
     get_state=None,
@@ -47,7 +47,7 @@ def voice_loop_thread(
         update_history:    callable(new_history) → updates chat history
         chat_lock:         threading.Lock → protects history read/write
     """
-    from pc.agent import run_chat
+    from PC.agent import run_chat
 
     print("[Voice] Voice chat loop started (VAD mode)")
     print("[Voice] Speaking auto-records, pausing auto-stops")
@@ -132,7 +132,7 @@ def main():
         print("  ✅ Server online\n")
     except Exception:
         print(f"  ❌ Cannot connect to server {PC_SERVER}")
-        print("  Please run first: python pc/server.py\n")
+        print("  Please run first: python PC/server.py\n")
         return
 
     while True:
