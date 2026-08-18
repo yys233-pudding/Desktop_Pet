@@ -38,7 +38,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from typing import Optional, Literal
 
-from PC.agent import run_agent, run_chat
+from pc.agent import run_agent, run_chat
 from comm.auth import verify_secret, SECRET_HEADER
 
 # ── Logging ─────────────────────────────────────────────────────────────────
@@ -74,7 +74,8 @@ async def auth_middleware(request: Request, call_next):
 # =====================================
 
 class EmotionState(BaseModel):
-    emotion: Literal["happy", "sad", "neutral", "tired", "angry", "stressed"]
+    # DeepFace native 7 classes — agreed contract with the Vision team
+    emotion: Literal["happy", "sad", "angry", "neutral", "fear", "disgust", "surprise"]
     confidence: float
     face_detected: bool
 
@@ -113,14 +114,15 @@ class PCData(BaseModel):
     app_usage: PCAppUsage
 
 
+
 # =====================================
 # Global State Storage
 # =====================================
 
 _pi_state: dict | None = None      # Latest Pi data
 _pc_state: dict | None = None      # Latest PC data
-_last_fusion: dict | None = None   # Last fused state (for deduplication)
-_agent_lock = asyncio.Lock()       # Prevent concurrent LLM calls (sensor path)
+_last_signature: tuple | None = None   # Signature of the last decided state (dedup key)
+_agent_lock = asyncio.Lock()       # One LLM run at a time (shared by sensor + voice paths)
 
 # Voice chat related
 _chat_history: list[dict] = []     # Chat history
@@ -213,6 +215,63 @@ def _build_fusion_state() -> dict | None:
     }
 
     return fusion
+
+    def _decision_signature(fusion: dict) -> tuple:
+    """Decision-relevant fields only — the dedup key for triggering the LLM.
+    Excludes per-upload jitter that would otherwise re-trigger a decision on
+    every push: timestamp, emotion confidence, safe_distance_cm. Usage
+    counters grow continuously, so they are bucketed to 300 s — the
+    1800/3600/5400 thresholds are all multiples of 300, so a threshold
+    crossing always changes the bucket and still triggers a decision.
+    """
+    emotion = fusion.get("emotion", {})
+    robot = fusion.get("robot", {})
+    usage = fusion.get("usage", {})
+    voice = fusion.get("voice", {})
+    return (
+        emotion.get("emotion"),
+        emotion.get("face_detected"),
+        robot.get("edge_danger"),
+        robot.get("obstacle_detected"),
+        usage.get("current_app"),
+        int((usage.get("continuous_time") or 0) // 300),
+        int((usage.get("today_total") or 0) // 300),
+        voice.get("user_speaking"),
+    )
+
+
+# ── Sensor-path voice playback ─────────────────────────────────────────────
+_PI_BASE = os.getenv("PI_BASE_URL", "http://10.21.31.23:8000")
+_VOICE_TOOLS = {"play_voice", "robot_speak"}
+_VALID_TONES = {"normal", "friendly", "warning"}
+
+
+def _play_action_on_pi(action: dict) -> None:
+    """Send a voice tool's text to Pi /speak so sensor reminders are actually
+    spoken. Sensor path only — the voice-chat path plays replies in
+    pi/voice_loop.py, which has its own echo guard."""
+    tool = action.get("tool")
+    text = (action.get("result") or "").strip()
+    if tool not in _VOICE_TOOLS or not text:
+        return
+    if text.startswith(("FAILED:", "unknown message:", "error:")):
+        return
+    tone = "friendly"
+    if tool == "robot_speak":
+        tone = action.get("args", {}).get("tone", "friendly")
+        if tone not in _VALID_TONES:
+            tone = "friendly"
+    try:
+        requests.post(
+            f"{_PI_BASE}/speak",
+            json={"text": text[:500], "tone": tone},
+            headers=get_secret_headers(),
+            timeout=35,
+        )
+        logger.info("[Server] Sensor reminder spoken on Pi: %s", text[:60])
+    except requests.RequestException as e:
+        logger.warning("[Server] Failed to play reminder on Pi: %s", e)
+
 
 
 # ── Health Check ────────────────────────────────────────────────────────────
