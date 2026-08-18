@@ -25,6 +25,8 @@ Migration notes (2026-06-07):
 - Also supports A) system state decisions and B) voice command parsing (W4 naturally supports this)
 """
 
+from __future__ import annotations
+
 import json
 import logging
 import os

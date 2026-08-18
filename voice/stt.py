@@ -24,6 +24,8 @@ Dependencies:
     # First run will auto-download Whisper model (base ~140MB)
 """
 
+from __future__ import annotations
+
 import os
 import logging
 import tempfile

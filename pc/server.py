@@ -23,6 +23,8 @@ How to start (from project root):
     uvicorn pc.server:app --host 0.0.0.0 --port 8001 --reload
 """
 
+from __future__ import annotations
+
 import json
 import logging
 import sys
