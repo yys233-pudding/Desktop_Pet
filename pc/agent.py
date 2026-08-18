@@ -199,6 +199,19 @@ def _make_llm_node(system_prompt: str):
     return llm_node
 
 
+def _make_direct_llm_node(system_prompt: str):
+    """Build an LLM node with no tools exposed.
+
+    This is used for ordinary chat so a provider cannot turn a plain answer
+    (for example, the number 102) into an invalid robot_speak tool call.
+    """
+    def llm_node(state: AgentState) -> dict:
+        messages = [SystemMessage(content=system_prompt)] + list(state["messages"])
+        response = llm.invoke(messages)
+        return {"messages": [response]}
+    return llm_node
+
+
 def _tool_node(state: AgentState) -> dict:
     """Execute every tool_call in the last AI message, append ToolMessages.
 
@@ -243,8 +256,18 @@ def _build_agent(system_prompt: str):
     return graph.compile()
 
 
+def _build_direct_agent(system_prompt: str):
+    """Compile a single-step graph that cannot emit tool calls."""
+    graph = StateGraph(AgentState)
+    graph.add_node("llm", _make_direct_llm_node(system_prompt))
+    graph.add_edge(START, "llm")
+    graph.add_edge("llm", END)
+    return graph.compile()
+
+
 agent = _build_agent(SYSTEM_PROMPT)
 chat_agent = _build_agent(CHAT_SYSTEM_PROMPT)
+direct_chat_agent = _build_direct_agent(CHAT_SYSTEM_PROMPT)
 
 # ── Token Management: Chat History Truncator ───────────────────────────────
 # Automatically truncates by token count, keeping recent messages to prevent overflow
@@ -258,6 +281,23 @@ _trim_history = trim_messages(
 
 
 import re
+
+_ROBOT_ACTION_RE = re.compile(
+    r"(?:"
+    r"向前走|前进|后退|倒退|左转|右转|停下|紧急停止|"
+    r"设置表情|换个表情|开心点|笑一个|打个招呼|"
+    r"提醒我|鼓励我|给我加油|用机器人说|朗读|"
+    r"\b(?:move|go)\s+(?:forward|back(?:ward)?)\b|"
+    r"\bturn\s+(?:left|right)\b|\b(?:emergency\s+)?stop\b|"
+    r"\bset\s+(?:the\s+)?expression\b|\b(?:say|speak|greet|remind|encourage)\b"
+    r")",
+    flags=re.IGNORECASE,
+)
+
+
+def _is_robot_action_request(text: str) -> bool:
+    """Return whether chat text explicitly requests a physical robot action."""
+    return bool(_ROBOT_ACTION_RE.search(text))
 
 # ── Internal Utility Functions ──────────────────────────────────────────────
 
@@ -484,8 +524,10 @@ def run_chat(text: str, history: list[dict], sensor_state: dict | None = None) -
     # Current user input
     messages.append(("user", text))
 
-    # Call with reflection
-    action = _call_with_timeout(chat_agent, messages, max_retries=1)
+    # Ordinary questions use an unbound model so the provider cannot emit an
+    # accidental tool call. Explicit robot commands retain the full tool graph.
+    target_agent = chat_agent if _is_robot_action_request(text) else direct_chat_agent
+    action = _call_with_timeout(target_agent, messages, max_retries=1)
 
     # Build updated history
     updated = history + [
