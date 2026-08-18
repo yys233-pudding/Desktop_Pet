@@ -8,13 +8,18 @@ Acts as an execution node (Hardware Executor), listening for HTTP commands from 
 How to start:
     uvicorn pi_server:app --host 0.0.0.0 --port 8000
 
-TTS dependency installation (on Pi):
-    # Option A: espeak-ng (local offline, recommended, no network needed)
-    sudo apt-get install -y espeak-ng
+Audio dependency installation (on Raspberry Pi OS):
+    sudo apt update
+    sudo apt install -y python3-venv python3-dev build-essential \
+        portaudio19-dev libportaudio2 alsa-utils \
+        espeak-ng mpg123 sox libsox-fmt-all
 
-    # Option B: edge-tts + mpg123 (cloud synthesis, better quality, needs network)
-    pip install edge-tts
-    sudo apt-get install -y mpg123
+    # From the repository root, inside the Pi virtual environment:
+    python -m pip install -r pi/requirements.txt
+
+    espeak-ng provides offline TTS. edge-tts + mpg123 provides higher-quality
+    online TTS. sox is used for audio effects, and PortAudio is required by
+    sounddevice for microphone capture.
 """
 
 import asyncio

@@ -205,6 +205,29 @@ pip install -r requirements.txt
 
 This installs: `langgraph`, `langchain-openai`, `openai`, `anthropic`, `fastapi`, `uvicorn`, `edge-tts`, `pyttsx3`, `openai-whisper`, `sounddevice`, `soundfile`, `numpy`, `requests`, `python-dotenv`, `tenacity`, `pytest`.
 
+##### Raspberry Pi audio dependencies
+
+On Raspberry Pi OS, install the system audio tools and PortAudio first:
+
+```bash
+sudo apt update
+sudo apt install -y \
+  python3-venv python3-dev build-essential \
+  portaudio19-dev libportaudio2 \
+  alsa-utils espeak-ng mpg123 sox libsox-fmt-all
+```
+
+Then, from the repository root, create/activate the Pi virtual environment and install the Pi-specific Python packages:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -r pi/requirements.txt
+```
+
+These packages provide microphone capture (`sounddevice` + PortAudio), array processing (`numpy`), offline speech (`espeak-ng`), online TTS playback (`edge-tts` + `mpg123`), audio effects (`sox`), and ALSA playback utilities (`aplay`).
+
 #### Step 4: Configure Environment Variables
 
 Create a `.env` file in the project root:
@@ -541,6 +564,29 @@ pip install -r requirements.txt
 ```
 
 将安装以下包：`langgraph`、`langchain-openai`、`openai`、`anthropic`、`fastapi`、`uvicorn`、`edge-tts`、`pyttsx3`、`openai-whisper`、`sounddevice`、`soundfile`、`numpy`、`requests`、`python-dotenv`、`tenacity`、`pytest`。
+
+##### 树莓派音频依赖
+
+在 Raspberry Pi OS 上，先安装系统音频工具和 PortAudio：
+
+```bash
+sudo apt update
+sudo apt install -y \
+  python3-venv python3-dev build-essential \
+  portaudio19-dev libportaudio2 \
+  alsa-utils espeak-ng mpg123 sox libsox-fmt-all
+```
+
+然后在仓库根目录创建并激活 Pi 端虚拟环境，再安装 Pi 专用 Python 依赖：
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -r pi/requirements.txt
+```
+
+这些依赖分别提供麦克风录音（`sounddevice` + PortAudio）、数组处理（`numpy`）、离线语音（`espeak-ng`）、在线 TTS 播放（`edge-tts` + `mpg123`）、音频效果（`sox`）以及 ALSA 播放工具（`aplay`）。
 
 #### 第四步：配置环境变量
 

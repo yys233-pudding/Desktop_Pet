@@ -4,3 +4,5 @@ edge-tts
 pyttsx3
 requests
 python-dotenv
+sounddevice
+numpy
