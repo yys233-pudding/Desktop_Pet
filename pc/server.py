@@ -216,7 +216,7 @@ def _build_fusion_state() -> dict | None:
 
     return fusion
 
-    def _decision_signature(fusion: dict) -> tuple:
+def _decision_signature(fusion: dict) -> tuple:
     """Decision-relevant fields only — the dedup key for triggering the LLM.
     Excludes per-upload jitter that would otherwise re-trigger a decision on
     every push: timestamp, emotion confidence, safe_distance_cm. Usage
@@ -274,6 +274,7 @@ def _play_action_on_pi(action: dict) -> None:
 
 
 
+
 # ── Health Check ────────────────────────────────────────────────────────────
 @app.get("/")
 def health_check():
@@ -288,7 +289,7 @@ def health_check():
 # ── Core Processing Logic ──────────────────────────────────────────────────
 async def _handle_fusion() -> JSONResponse:
     """Called when fused state changes to trigger LLM Agent decision."""
-    global _last_fusion, _latest_state
+    global _last_signature, _latest_state
 
     fusion = _build_fusion_state()
     if fusion is None:
@@ -297,30 +298,38 @@ async def _handle_fusion() -> JSONResponse:
     # Update latest state (for voice chat context injection)
     _latest_state = fusion
 
-    # State deduplication: only trigger LLM when fused state changes
-    if fusion == _last_fusion:
-        logger.debug("[Server] Fused state unchanged, skipping decision")
+    # State deduplication: only trigger LLM when decision-relevant fields change
+    # (raw dict compare re-triggered on every upload because of timestamp jitter)
+    signature = _decision_signature(fusion)
+    if signature == _last_signature:
+        logger.debug("[Server] Decision state unchanged, skipping decision")
         return JSONResponse(content={"code": 200, "msg": "no change"})
 
     # Lock: only one LLM call at a time; requests waiting for lock will have updated data
     async with _agent_lock:
         # Second dedup: may have been processed by previous request while waiting for lock
-        if fusion == _last_fusion:
+        if signature == _last_signature:
             logger.debug("[Server] Already processed while waiting for lock, skipping")
             return JSONResponse(content={"code": 200, "msg": "no change"})
 
-        _last_fusion = fusion
+        _last_signature = signature
 
         state_str = json.dumps(fusion, ensure_ascii=False, indent=2)
         logger.info("[Server] Fused state:\n%s", state_str)
 
         try:
-            action = run_agent(state_str)
+            # Worker thread keeps the event loop responsive:
+            # /voice, /transcribe and health checks keep working during decisions
+            action = await asyncio.to_thread(run_agent, state_str)
             logger.info("[Server] Agent decision: %s", action)
         except Exception as e:
             logger.error("[Server] Agent execution failed: %s", e, exc_info=True)
             action = {"tool": "noop", "args": {}, "result": f"error: {e}"}
 
+        # play_voice / robot_speak only return text — actually speak it on the
+        # Pi. Still inside the lock, so the next decision waits for playback
+        # and reminders can't talk over each other.
+        await asyncio.to_thread(_play_action_on_pi, action)
     return JSONResponse(content={
         "code": 200,
         "msg": "Decision complete",
@@ -382,9 +391,12 @@ async def voice_command(request: Request):
             current_history = list(_chat_history)
             current_state = _latest_state
 
-        action, updated_history = await asyncio.to_thread(
-            run_chat, text, current_history, current_state
-        )
+        # Same lock as the sensor path: one LLM at a time, so a sensor
+        # reminder and a chat reply can't be decided (and spoken) in parallel
+        async with _agent_lock:
+            action, updated_history = await asyncio.to_thread(
+                run_chat, text, current_history, current_state
+            )
 
         with _chat_lock:
             _chat_history[:] = updated_history
