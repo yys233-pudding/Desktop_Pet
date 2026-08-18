@@ -1,3 +1,4 @@
+from __future__ import annotations
 """
 pc/server.py
 ============
@@ -500,4 +501,4 @@ if __name__ == "__main__":
     print("              POST /transcribe   (audio → text)")
     print("   Press Ctrl+C to stop")
     print("=" * 55)
-    uvicorn.run("PC.server:app", host="0.0.0.0", port=8001, reload=False)
+    uvicorn.run("pc.server:app", host="0.0.0.0", port=8001, reload=False)
