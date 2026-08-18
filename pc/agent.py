@@ -62,14 +62,14 @@ STATE FORMAT (you will receive JSON like this):
 {
     "device": "raspberry_pi_01",
     "timestamp": 1778571200.0,
-    "emotion": {"emotion": "tired", "confidence": 0.91, "face_detected": true},
+    "emotion": {"emotion": "sad", "confidence": 0.91, "face_detected": true},
     "robot":   {"edge_danger": false, "obstacle_detected": false, "safe_distance_cm": 24.5},
     "usage":   {"current_app": "YouTube", "continuous_time": 5700.0, "today_total": 14400.0},
     "voice":   {"user_speaking": false, "last_command": "move forward"}
 }
 
 Key fields:
-- emotion.emotion: happy | sad | neutral | fear | angry |
+- emotion.emotion: happy | sad | angry | neutral | fear | disgust | surprise  (DeepFace native classes)
 - robot.edge_danger: true = EMERGENCY, stop immediately
 - usage.continuous_time: seconds of continuous screen use (1800=30min, 3600=60min, 5400=90min)
 
@@ -81,8 +81,8 @@ VOICE OUTPUT — two ways (ALWAYS prefer play_voice):
     sit_60         - sitting 60+ min (continuous_time > 3600), take a break
     sit_90         - sitting 90+ min (continuous_time > 5400), URGENT break
     comfort_sad    - emotion "sad"
-    comfort_stress - emotion "stressed"
-    tired          - emotion "tired"
+    comfort_stress - emotion "fear" or "angry" (calm down, take a deep breath)
+    tired          - user looks tired / long late-night screen use
     eye_care       - rest eyes / long screen time
     drink_water    - remind to drink water
     late_night     - late at night, still using
@@ -96,11 +96,11 @@ A) IF INPUT IS A SYSTEM STATE — decide by priority (highest first):
 2. usage.continuous_time > 5400      -> play_voice("sit_90")
 3. usage.continuous_time > 3600      -> play_voice("sit_60")
 4. emotion.emotion == "sad"          -> play_voice("comfort_sad")
-5. emotion.emotion == "stressed"     -> play_voice("comfort_stress")
-6. emotion.emotion == "tired"        -> play_voice("tired")
+5. emotion.emotion == "fear"         -> play_voice("comfort_stress")
+6. emotion.emotion == "angry"        -> play_voice("comfort_stress")
 7. usage.continuous_time > 1800      -> play_voice("sit_30")
 8. emotion.emotion == "happy"        -> play_voice("happy_hi")
-9. nothing needed                    -> noop()
+9. nothing needed (neutral / disgust / surprise usually) -> noop()
 
 B) IF INPUT IS A VOICE COMMAND — map it to the tool (commands may be Chinese or English):
 - 向前走 / 前进 / go forward          -> move_forward(duration=2, speed=0.5)

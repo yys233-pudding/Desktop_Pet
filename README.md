@@ -118,7 +118,9 @@ Sensor data (emotion / screen time / edge detection)
 6. pc/tools.py: tool executes
    → hardware tools POST to Pi server (with auth)
    → voice tools return text for TTS
-7. Response returned to caller
+7. pc/server.py: play_voice / robot_speak text is POSTed to Pi /speak
+   → the reminder is actually spoken on the Pi
+8. Response returned to caller
 ```
 
 #### Flow B: Voice Chat (user speaks to robot)
@@ -334,6 +336,7 @@ LLM-Pet-Test/
 - Voice output uses a **hybrid strategy**: `play_voice` for instant pre-made clips, `robot_speak` for custom sentences.
 - Chat history is persisted to `chat_history.json` and auto-loaded on server startup.
 - All PC ↔ Pi HTTP communication is authenticated via `X-Pet-Secret` header.
+- Emotion values follow DeepFace's native 7 classes: `happy / sad / angry / neutral / fear / disgust / surprise` (contract agreed with the Vision team — they send `dominant_emotion` unmapped).
 - Motor control endpoints (`/move`, `/stop`) on Pi are currently stubs — Motion team will implement GPIO logic.
 
 ---
@@ -452,7 +455,9 @@ LLM-Pet-Test/
 6. pc/tools.py: 工具执行
    → 硬件工具 POST 到 Pi 服务器（带认证）
    → 语音工具返回文字用于 TTS
-7. 返回响应给调用方
+7. pc/server.py: 将 play_voice / robot_speak 的文字 POST 到 Pi /speak
+   → 提醒真正在 Pi 上播放出来
+8. 返回响应给调用方
 ```
 
 #### 流程 B：语音聊天（用户对机器人说话）
@@ -668,4 +673,5 @@ LLM-Pet-Test/
 - 语音输出采用**混合策略**：`play_voice` 用于即时播放预设语音，`robot_speak` 用于自定义句子。
 - 对话历史持久化到 `chat_history.json`，服务器启动时自动加载。
 - PC 与 Pi 之间所有 HTTP 通信均通过 `X-Pet-Secret` 请求头认证。
+- 情绪值采用 DeepFace 原生 7 类：`happy / sad / angry / neutral / fear / disgust / surprise`（与 Vision 组约定的契约——他们直接发 `dominant_emotion`，不做映射）。
 - Pi 上的电机控制端点（`/move`、`/stop`）目前为桩代码，Motion 组将实现 GPIO 逻辑。

@@ -22,6 +22,7 @@ import logging
 import os
 import subprocess
 import tempfile
+import threading
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -225,10 +226,16 @@ def _tts(text: str, tone: str = "normal") -> dict:
         raise HTTPException(status_code=500, detail=f"espeak-ng error: {e}")
 
 
+# Serialize playback: concurrent /speak requests (sensor reminder + chat reply)
+# queue up instead of talking over each other
+_speak_lock = threading.Lock()
+
+
 @app.post("/speak")
 def handle_speak(req: SpeakRequest):
     logger.info(f"🔊 Speaking [{req.tone}]: {req.text}")
-    result = _tts(req.text, req.tone)
+    with _speak_lock:
+        result = _tts(req.text, req.tone)
     return {"action": "speak", **result}
 
 @app.post("/move")

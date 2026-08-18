@@ -1,13 +1,13 @@
 """
 pc/comm/pc_client.py
 ====================
-PC-side app usage data push script (runs on Windows PC).
+PC-side app usage data push script (Windows / macOS).
 
 Collects the current active window's app name and usage duration every N seconds,
 POSTs to pc/server.py's /pc/upload endpoint.
 
 Features:
-    - Get current foreground window's app name (Windows API)
+    - Get current foreground window's app name (Windows API / macOS lsappinfo)
     - Track continuous usage duration of the same app
     - Accumulate today's total usage duration (in-memory, resets on restart)
 
@@ -15,12 +15,11 @@ How to start:
     python pc/comm/pc_client.py
 
 Note: This script runs on the same PC as api_server,
-      so localhost:8000 is sufficient.
+      so localhost:8001 is sufficient.
 """
 
-import ctypes
-import ctypes.wintypes
 import os
+import platform
 import sys
 import time
 import requests
@@ -33,54 +32,92 @@ from comm.auth import get_secret_headers
 API_URL = "http://localhost:8001/pc/upload"
 SEND_INTERVAL = 10  # Collect and send every N seconds
 
-# ── Windows API ─────────────────────────────────────────────────────────────
-user32 = ctypes.windll.user32
-kernel32 = ctypes.windll.kernel32
+# ── Platform-specific foreground-app detection ──────────────────────────────
+_SYSTEM = platform.system()
 
+if _SYSTEM == "Windows":
+    import ctypes
+    import ctypes.wintypes
 
-def _get_foreground_window_title() -> str:
-    """Get the title of the current foreground window."""
-    hwnd = user32.GetForegroundWindow()
-    if not hwnd:
-        return ""
-    length = user32.GetWindowTextLengthW(hwnd)
-    if length == 0:
-        return ""
-    buf = ctypes.create_unicode_buffer(length + 1)
-    user32.GetWindowTextW(hwnd, buf, length + 1)
-    return buf.value
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
 
+    def _get_foreground_app() -> tuple[str, str]:
+        """Windows: return (window_title, process_name) of the foreground window."""
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return "", "unknown"
 
-def _get_foreground_process_name() -> str:
-    """Get the process name of the current foreground window (e.g. 'chrome', 'Code', 'WeChat')."""
-    hwnd = user32.GetForegroundWindow()
-    if not hwnd:
-        return "unknown"
+        length = user32.GetWindowTextLengthW(hwnd)
+        title = ""
+        if length:
+            buf = ctypes.create_unicode_buffer(length + 1)
+            user32.GetWindowTextW(hwnd, buf, length + 1)
+            title = buf.value
 
-    # Get process ID
-    pid = ctypes.wintypes.DWORD()
-    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        pid = ctypes.wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        PROCESS_QUERY_INFORMATION = 0x0400
+        PROCESS_VM_READ = 0x0010
+        process_handle = kernel32.OpenProcess(
+            PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, False, pid.value
+        )
+        if not process_handle:
+            return title, "unknown"
+        try:
+            buf = ctypes.create_unicode_buffer(512)
+            ctypes.windll.psapi.GetModuleBaseNameW(process_handle, None, buf, 512)
+            exe_name = buf.value
+            # Remove .exe suffix
+            if exe_name.lower().endswith(".exe"):
+                exe_name = exe_name[:-4]
+            return title, exe_name if exe_name else "unknown"
+        finally:
+            kernel32.CloseHandle(process_handle)
 
-    # Open process to get executable name
-    PROCESS_QUERY_INFORMATION = 0x0400
-    PROCESS_VM_READ = 0x0010
-    process_handle = kernel32.OpenProcess(
-        PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, False, pid.value
-    )
-    if not process_handle:
-        return "unknown"
+elif _SYSTEM == "Darwin":
+    import subprocess
 
-    try:
-        buf = ctypes.create_unicode_buffer(512)
-        psapi = ctypes.windll.psapi
-        psapi.GetModuleBaseNameW(process_handle, None, buf, 512)
-        exe_name = buf.value
-        # Remove .exe suffix, convert to lowercase
-        if exe_name.lower().endswith(".exe"):
-            exe_name = exe_name[:-4]
-        return exe_name if exe_name else "unknown"
-    finally:
-        kernel32.CloseHandle(process_handle)
+    def _get_foreground_app() -> tuple[str, str]:
+        """macOS: frontmost app name via lsappinfo (built-in, no permissions
+        needed), falling back to AppleScript (may prompt for Automation
+        access once). Window titles aren't available this way, so title
+        is returned empty and the app name is used directly."""
+        try:
+            asn = subprocess.run(
+                ["lsappinfo", "front"], capture_output=True, text=True, timeout=5
+            ).stdout.strip()
+            if asn:
+                out = subprocess.run(
+                    ["lsappinfo", "info", "-only", "name", asn],
+                    capture_output=True, text=True, timeout=5,
+                ).stdout.strip()
+                # output looks like: "name"="Google Chrome"
+                if "=" in out:
+                    name = out.split("=", 1)[1].strip().strip('"')
+                    if name:
+                        return "", name
+        except Exception:
+            pass
+        try:
+            out = subprocess.run(
+                ["osascript", "-e",
+                 'tell application "System Events" to get name of '
+                 'first application process whose frontmost is true'],
+                capture_output=True, text=True, timeout=5,
+            ).stdout.strip()
+            if out:
+                return "", out
+        except Exception:
+            pass
+        return "", "unknown"
+
+else:
+
+    def _get_foreground_app() -> tuple[str, str]:
+        """Unsupported platform: report unknown instead of crashing, so the
+        start_pc.py exit-watchdog doesn't take the whole stack down."""
+        return "", "unknown"
 
 
 def _window_title_to_app_name(title: str, process_name: str) -> str:
@@ -155,8 +192,7 @@ class UsageTracker:
             self._today_date = today
 
         # Get current foreground app
-        title = _get_foreground_window_title()
-        process_name = _get_foreground_process_name()
+        title, process_name = _get_foreground_app()
         app_name = _window_title_to_app_name(title, process_name)
 
         # Calculate time elapsed since last sample

@@ -31,7 +31,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 from comm.auth import get_secret_headers
 
 # ── Configuration ───────────────────────────────────────────────────────────
-PC_BASE_URL = os.getenv("PC_BASE_URL", "http://10.21.31.87:8000")
+PC_BASE_URL = os.getenv("PC_BASE_URL", "http://10.21.31.87:8001")  # PC server listens on 8001
 UPLOAD_URL = f"{PC_BASE_URL}/pi/upload"
 SEND_INTERVAL = 10  # Send every N seconds (matches LLM decision cycle)
 
@@ -48,7 +48,7 @@ def build_sensor_data() -> dict:
 
         # Emotion recognition (from Vision group's camera module)
         "emotion": {
-            "emotion": "tired",       # happy | sad | neutral | tired | angry | stressed
+            "emotion": "sad",         # happy | sad | angry | neutral | fear | disgust | surprise (DeepFace)
             "confidence": 0.91,
             "face_detected": True,
         },
