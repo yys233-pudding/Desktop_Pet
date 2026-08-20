@@ -54,6 +54,12 @@ def run_agent(state_str: str) -> dict:
     return _run_agent(state_str)
 
 
+def preview_agent_decision(state_str: str) -> dict:
+    """Load the one-shot real-LLM preview path only when preview is used."""
+    from pc.agent import preview_agent_decision as _preview_agent_decision
+    return _preview_agent_decision(state_str)
+
+
 def run_chat(text: str, history: list[dict], sensor_state: dict | None = None):
     """Load the chat agent only when the voice endpoint is actually used."""
     from pc.agent import run_chat as _run_chat
@@ -80,9 +86,20 @@ def _env_bool(name: str, default: bool = False) -> bool:
     return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
+def select_llm_mode(dry_run: bool, preview: bool) -> str:
+    """Resolve mode deterministically; the safest no-cloud mode wins."""
+    if dry_run:
+        return "dry_run"
+    if preview:
+        return "preview"
+    return "normal"
+
+
 LLM_DRY_RUN = _env_bool("LLM_DRY_RUN", False)
+LLM_PREVIEW_MODE = _env_bool("LLM_PREVIEW_MODE", False)
+LLM_MODE = select_llm_mode(LLM_DRY_RUN, LLM_PREVIEW_MODE)
 LLM_MIN_INTERVAL_SECONDS = max(
-    0.0, float(os.getenv("LLM_MIN_INTERVAL_SECONDS", "5"))
+    0.0, float(os.getenv("LLM_MIN_INTERVAL_SECONDS", "300"))
 )
 VISION_STALE_AFTER_SECONDS = max(
     0.0, float(os.getenv("VISION_STALE_AFTER_SECONDS", "5"))
@@ -90,6 +107,11 @@ VISION_STALE_AFTER_SECONDS = max(
 USAGE_STALE_AFTER_SECONDS = max(
     0.0, float(os.getenv("USAGE_STALE_AFTER_SECONDS", "15"))
 )
+
+
+def current_llm_mode() -> str:
+    """Return the active mode (kept dynamic so configuration tests stay simple)."""
+    return select_llm_mode(LLM_DRY_RUN, LLM_PREVIEW_MODE)
 
 
 # ── Auth Middleware ─────────────────────────────────────────────────────────
@@ -395,6 +417,8 @@ def health_check():
         "pc_connected": _pc_state is not None,
         "vision_connected": _vision_state is not None,
         "llm_dry_run": LLM_DRY_RUN,
+        "llm_preview_mode": LLM_PREVIEW_MODE,
+        "llm_mode": current_llm_mode(),
     }
 
 
@@ -448,9 +472,16 @@ async def _handle_fusion() -> JSONResponse:
                 })
 
         state_str = json.dumps(fusion, ensure_ascii=False, indent=2)
-        logger.info("[Decision] triggered")
+        mode = current_llm_mode()
+        decision_reason = "initial state" if _last_signature is None else "fusion changed"
+        logger.info(
+            "[Decision] triggered: mode=%s reason=%s signature=%s",
+            mode,
+            decision_reason,
+            signature,
+        )
 
-        if LLM_DRY_RUN:
+        if mode == "dry_run":
             logger.info(
                 "\n================ LLM INPUT (DRY RUN) ================\n"
                 "%s\n"
@@ -462,6 +493,35 @@ async def _handle_fusion() -> JSONResponse:
                 "args": {},
                 "result": "Cloud LLM call skipped by LLM_DRY_RUN",
             }
+        elif mode == "preview":
+            logger.info(
+                "\n================ LLM PREVIEW INPUT ==================\n"
+                "timestamp: %.3f\n"
+                "reason: %s\n"
+                "signature: %s\n"
+                "%s\n"
+                "=====================================================",
+                fusion["timestamp"],
+                decision_reason,
+                signature,
+                state_str,
+            )
+            try:
+                action = await asyncio.to_thread(preview_agent_decision, state_str)
+                logger.info(
+                    "\n================ LLM PREVIEW OUTPUT =================\n"
+                    "explanation (%s): %s\n"
+                    "tool: %s\n"
+                    "args:\n%s\n"
+                    "=====================================================",
+                    action.get("explanation_source", "unknown"),
+                    action.get("explanation", ""),
+                    action.get("tool", "noop"),
+                    json.dumps(action.get("args", {}), ensure_ascii=False, indent=2),
+                )
+            except Exception as e:
+                logger.error("[Server] Agent preview failed: %s", e, exc_info=True)
+                action = {"tool": "noop", "args": {}, "result": f"error: {e}"}
         else:
             try:
                 # Worker thread keeps the event loop responsive:
@@ -473,7 +533,7 @@ async def _handle_fusion() -> JSONResponse:
                 action = {"tool": "noop", "args": {}, "result": f"error: {e}"}
 
             # play_voice / robot_speak only return text — actually speak it on
-            # the Pi. Dry-run never reaches hardware playback.
+            # the Pi. Dry-run and preview never reach hardware playback.
             await asyncio.to_thread(_play_action_on_pi, action)
 
         _last_signature = signature
@@ -520,7 +580,7 @@ async def upload_pi_data(data: PiData):
 # ── Endpoint 3: Receive PC App Data ────────────────────────────────────────
 @app.post("/pc/upload")
 async def upload_pc_data(data: PCData):
-    """Receive app usage data pushed by PC every 3 seconds"""
+    """Receive app usage data pushed at the configured monitor interval."""
     global _pc_state
     _pc_state = data.model_dump()
 
@@ -652,6 +712,22 @@ async def _on_startup():
     """Load chat history after FastAPI starts."""
     _chat_history[:] = _load_chat_history()
     logger.info("[Server] Chat history loaded (%d messages)", len(_chat_history))
+    logger.info(
+        "[Config]\n"
+        "LLM mode: %s\n"
+        "LLM minimum interval: %gs\n"
+        "Vision stale after: %gs\n"
+        "Usage stale after: %gs",
+        current_llm_mode(),
+        LLM_MIN_INTERVAL_SECONDS,
+        VISION_STALE_AFTER_SECONDS,
+        USAGE_STALE_AFTER_SECONDS,
+    )
+    if LLM_DRY_RUN and LLM_PREVIEW_MODE:
+        logger.warning(
+            "Both LLM_DRY_RUN and LLM_PREVIEW_MODE are enabled. "
+            "LLM_DRY_RUN takes precedence."
+        )
 
 
 # ── Entry Point ─────────────────────────────────────────────────────────────

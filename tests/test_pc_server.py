@@ -7,6 +7,8 @@ import os
 os.environ.setdefault("OPENAI_API_KEY", "test-key-not-real")
 
 import copy
+import json
+import logging
 import time
 
 import pytest
@@ -18,6 +20,19 @@ from pc import server
 from pc.server import EmotionState, _decision_signature
 
 DEEPFACE_CLASSES = ["happy", "sad", "angry", "neutral", "fear", "disgust", "surprise"]
+
+
+@pytest.mark.parametrize(
+    ("dry_run", "preview", "expected"),
+    [
+        (True, False, "dry_run"),
+        (False, True, "preview"),
+        (False, False, "normal"),
+        (True, True, "dry_run"),
+    ],
+)
+def test_llm_mode_selection(dry_run, preview, expected):
+    assert server.select_llm_mode(dry_run, preview) == expected
 
 
 # ── Emotion contract ────────────────────────────────────────────────────────
@@ -89,6 +104,8 @@ def test_upload_dedup_skips_jitter_but_triggers_on_real_change(monkeypatch):
         return {"tool": "noop", "args": {}, "result": ""}
 
     monkeypatch.setattr(server, "run_agent", fake_run_agent)
+    monkeypatch.setattr(server, "LLM_DRY_RUN", False)
+    monkeypatch.setattr(server, "LLM_PREVIEW_MODE", False)
     monkeypatch.setattr(server, "_pi_state", None)
     monkeypatch.setattr(server, "_pc_state", None)
     monkeypatch.setattr(server, "_vision_state", None)
@@ -181,6 +198,7 @@ def test_minimum_interval_delays_changed_state_until_next_update(monkeypatch):
     monkeypatch.setattr(server, "_play_action_on_pi", lambda action: None)
     monkeypatch.setattr(server.time, "monotonic", lambda: clock["value"])
     monkeypatch.setattr(server, "LLM_DRY_RUN", False)
+    monkeypatch.setattr(server, "LLM_PREVIEW_MODE", False)
     monkeypatch.setattr(server, "LLM_MIN_INTERVAL_SECONDS", 5.0)
     monkeypatch.setattr(server, "_pi_state", None)
     monkeypatch.setattr(server, "_pc_state", None)
@@ -202,12 +220,60 @@ def test_minimum_interval_delays_changed_state_until_next_update(monkeypatch):
     assert len(calls) == 2
 
 
-def test_llm_dry_run_does_not_call_cloud_agent(monkeypatch):
+def test_llm_dry_run_does_not_call_cloud_agent(monkeypatch, caplog):
     def must_not_run(_state):
         raise AssertionError("run_agent must not be called in dry-run")
 
     monkeypatch.setattr(server, "run_agent", must_not_run)
+    monkeypatch.setattr(server, "preview_agent_decision", must_not_run)
+    monkeypatch.setattr(
+        server,
+        "_play_action_on_pi",
+        lambda _action: (_ for _ in ()).throw(
+            AssertionError("Pi playback must not run in dry-run")
+        ),
+    )
     monkeypatch.setattr(server, "LLM_DRY_RUN", True)
+    monkeypatch.setattr(server, "LLM_PREVIEW_MODE", True)  # dry-run precedence
+    monkeypatch.setattr(server, "LLM_MIN_INTERVAL_SECONDS", 0.0)
+    monkeypatch.setattr(server, "_pi_state", None)
+    monkeypatch.setattr(server, "_pc_state", None)
+    monkeypatch.setattr(server, "_vision_state", None)
+    monkeypatch.setattr(server, "_last_signature", None)
+    monkeypatch.setattr(server, "_last_decision_at", None)
+
+    caplog.set_level(logging.INFO)
+    client = TestClient(server.app, headers=get_secret_headers())
+    response = client.post("/vision/upload", json=_vision_payload())
+
+    assert response.status_code == 200
+    assert response.json()["msg"] == "Decision complete"
+    assert response.json()["action"]["tool"] == "dry_run"
+    assert "LLM INPUT (DRY RUN)" in caplog.text
+    assert '"source": "pc_camera"' in caplog.text
+
+
+def test_llm_preview_calls_once_without_normal_agent_or_pi(monkeypatch):
+    preview_inputs = []
+
+    def fake_preview(state_str):
+        preview_inputs.append(state_str)
+        return {
+            "tool": "play_voice",
+            "args": {"message": "welcome"},
+            "result": "Preview only; tool was not executed.",
+            "explanation": "检测到 happy，所以选择欢迎语音。",
+            "explanation_source": "model",
+        }
+
+    def must_not_run(*_args, **_kwargs):
+        raise AssertionError("normal agent and Pi playback must not run in preview")
+
+    monkeypatch.setattr(server, "preview_agent_decision", fake_preview)
+    monkeypatch.setattr(server, "run_agent", must_not_run)
+    monkeypatch.setattr(server, "_play_action_on_pi", must_not_run)
+    monkeypatch.setattr(server, "LLM_DRY_RUN", False)
+    monkeypatch.setattr(server, "LLM_PREVIEW_MODE", True)
     monkeypatch.setattr(server, "LLM_MIN_INTERVAL_SECONDS", 0.0)
     monkeypatch.setattr(server, "_pi_state", None)
     monkeypatch.setattr(server, "_pc_state", None)
@@ -218,6 +284,12 @@ def test_llm_dry_run_does_not_call_cloud_agent(monkeypatch):
     client = TestClient(server.app, headers=get_secret_headers())
     response = client.post("/vision/upload", json=_vision_payload())
 
+    body = response.json()
     assert response.status_code == 200
-    assert response.json()["msg"] == "Decision complete"
-    assert response.json()["action"]["tool"] == "dry_run"
+    assert body["msg"] == "Decision complete"
+    assert body["action"]["tool"] == "play_voice"
+    assert body["action"]["args"] == {"message": "welcome"}
+    assert body["action"]["explanation_source"] == "model"
+    assert body["action"]["explanation"] == "检测到 happy，所以选择欢迎语音。"
+    assert len(preview_inputs) == 1
+    assert json.loads(preview_inputs[0]) == body["fusion_state"]

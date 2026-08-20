@@ -29,12 +29,11 @@ Sensor data (emotion / screen time / edge detection)
 │  PC (this repo)                                         │
 │                                                         │
 │  start_pc.py ──┬── pc/server.py  (FastAPI, port 8001)  │
-│                │       ├── pc/agent.py (LangGraph)      │
-│                │       └── pc/tools.py (MCP tools)      │
-│                └── pc/comm/pc_client.py (screen monitor)│
+│                ├── pc/comm/pc_client.py (screen monitor)│
+│                ├── pc/vision/emotion_detector.py         │
+│                └── pc/vision/vision_adapter.py           │
 │                                                         │
-│  pc/vision/emotion_detector.py → latest_emotion.json    │
-│  pc/vision/vision_adapter.py  → POST /vision/upload     │
+│  server.py → pc/agent.py (LangGraph) → pc/tools.py    │
 │                                                         │
 │  voice_loop.py  (standalone voice mode, optional)       │
 └──────────────────────┬──────────────────────────────────┘
@@ -57,7 +56,7 @@ Sensor data (emotion / screen time / edge detection)
 
 | File | Purpose |
 |------|---------|
-| [start_pc.py](start_pc.py) | **PC one-click launcher.** Starts `pc/server.py` and `pc/comm/pc_client.py` as subprocesses. Ctrl+C stops both. |
+| [start_pc.py](start_pc.py) | **PC one-click launcher.** Starts the server, PC usage monitor, DeepFace worker, and Vision adapter as four subprocesses. Their logs share one terminal; Ctrl+C stops all four. |
 | [pi/start.py](pi/start.py) | **Pi one-click launcher.** Starts `pi/server.py`, `pi/comm/pi_post.py`, and `pi/voice_loop.py` as subprocesses. |
 
 #### 2. PC Core — `pc/`
@@ -102,7 +101,7 @@ Sensor data (emotion / screen time / edge detection)
 
 ### Code Execution Flow
 
-#### Flow A: Sensor-Driven Decision (every ~10 seconds)
+#### Flow A: Sensor-Driven Decision (checked on each sensor update, then gated)
 
 ```
 1. Vision adapter ──POST /vision/upload──→ pc/server.py
@@ -112,20 +111,18 @@ Sensor data (emotion / screen time / edge detection)
    → merges Pi + PC data into unified JSON
    → state deduplication (skip if unchanged)
 4. pc/server.py: _handle_fusion()
-   → calls pc/agent.py: run_agent(state_str)
-5. pc/agent.py: _call_with_timeout()
-   → LangGraph agent.invoke() with System Prompt
-   → LLM reads state → decides tool → tool executes
-   → if tool fails → reflection retry (1x)
-   → if still fails → TTS "tool unavailable" → noop
-   → 30s timeout guard
-6. pc/tools.py: tool executes
-   → hardware tools POST to Pi server (with auth)
-   → voice tools return text for TTS
-7. pc/server.py: play_voice / robot_speak text is POSTed to Pi /speak
-   → the reminder is actually spoken on the Pi
-8. Response returned to caller
+   → decision gate checks signature changes + LLM_MIN_INTERVAL_SECONDS
+5. Selected mode:
+   → dry_run: print fused input; do not call the LLM
+   → preview: one real bound-model call; print explanation + first tool name/args; execute nothing
+   → normal: run_agent() → tool execution → tool result/reflection
+6. Normal mode only: hardware/voice tools may POST to the Pi
+7. Response returned to caller
 ```
+
+Mode flags apply to the sensor-fusion decision path. If both are true,
+`LLM_DRY_RUN` wins. They do not replace or reroute the existing Pi microphone
+pipeline.
 
 #### Flow B: Voice Chat (user speaks to robot)
 
@@ -289,6 +286,19 @@ OPENAI_API_KEY=your_minimax_api_key_here
 OPENAI_BASE_URL=https://api.minimaxi.com/v1
 OPENAI_MODEL=MiniMax-M2.5-highspeed
 
+# Sensor-fusion LLM mode (dry-run example)
+LLM_DRY_RUN=true
+LLM_PREVIEW_MODE=false
+LLM_MIN_INTERVAL_SECONDS=30
+
+# Vision / fusion intervals
+VISION_ANALYSIS_INTERVAL_SECONDS=0.75
+VISION_OBSERVATION_WINDOW_SECONDS=5
+VISION_UPLOAD_INTERVAL_SECONDS=1
+VISION_STALE_AFTER_SECONDS=5
+PC_USAGE_UPLOAD_INTERVAL_SECONDS=10
+USAGE_STALE_AFTER_SECONDS=15
+
 # Pi hardware server address (used by the PC)
 PI_BASE_URL=http://<pi_ip>:8000
 
@@ -315,7 +325,7 @@ VAD_ENERGY_THRESHOLD=0.03
 #### Step 5: Run the PC Server
 
 ```bash
-# Option A: One-click launch (server + screen monitor)
+# Option A: One-click complete PC pipeline (four child processes)
 python start_pc.py
 
 # Option B: Server only
@@ -332,13 +342,26 @@ The server starts on `http://0.0.0.0:8001` with these endpoints:
 
 #### PC-only Vision → fusion dry run (no Raspberry Pi)
 
+The simplest path is one terminal. Child logs are interleaved there, and the
+server's `[Fusion]`, `[Decision]`, and `LLM ...` blocks are the lines to watch:
+
+```powershell
+# Real LLM selection, but no tool execution and no Pi request
+$env:LLM_DRY_RUN="false"
+$env:LLM_PREVIEW_MODE="true"
+$env:LLM_MIN_INTERVAL_SECONDS="30"
+python start_pc.py
+```
+
+The original four-terminal layout remains available for component debugging.
 Open four PowerShell terminals in the repository root and activate the same
 virtual environment in each terminal.
 
 ```powershell
 # Terminal 1: server; no cloud LLM or hardware calls
 $env:LLM_DRY_RUN="true"
-$env:LLM_MIN_INTERVAL_SECONDS="5"
+$env:LLM_PREVIEW_MODE="false"
+$env:LLM_MIN_INTERVAL_SECONDS="30"
 $env:VISION_STALE_AFTER_SECONDS="5"
 $env:USAGE_STALE_AFTER_SECONDS="15"
 python pc/server.py
@@ -362,6 +385,19 @@ python pc/vision/vision_adapter.py --input pc/vision/latest_emotion.json --serve
 The server prints the exact latest-value fusion JSON under
 `LLM INPUT (DRY RUN)`. DeepFace analysis and snapshot/upload frequency are
 independent from the configurable LLM decision interval.
+
+Mode summary:
+
+- `LLM_DRY_RUN=true`: no cloud call; print exact fused input.
+- `LLM_DRY_RUN=false`, `LLM_PREVIEW_MODE=true`: one real cloud call; print a
+  short observation/selection explanation and the first tool call, but do not
+  execute tools or contact Pi.
+- Both false: normal LangGraph tool execution. For a quiet companion setup,
+  `LLM_MIN_INTERVAL_SECONDS=300` is the recommended starting point.
+
+Existing Vision CLI flags such as `--interval` and `--observation-window`
+override their environment defaults. See `.env.example` for all supported
+values and the three recommended profiles.
 
 #### Step 6: (Optional) Run on Raspberry Pi
 
@@ -482,9 +518,11 @@ LLM-Pet-Test/
 │  PC 端（本仓库）                                         │
 │                                                         │
 │  start_pc.py ──┬── pc/server.py  （FastAPI，端口 8001）  │
-│                │       ├── pc/agent.py（LangGraph）      │
-│                │       └── pc/tools.py（MCP 工具）       │
-│                └── pc/comm/pc_client.py（屏幕监控）      │
+│                ├── pc/comm/pc_client.py（屏幕监控）      │
+│                ├── pc/vision/emotion_detector.py         │
+│                └── pc/vision/vision_adapter.py           │
+│                                                         │
+│  server.py → pc/agent.py（LangGraph）→ pc/tools.py     │
 │                                                         │
 │  voice_loop.py  （独立语音模式，可选）                    │
 └──────────────────────┬──────────────────────────────────┘
@@ -507,7 +545,7 @@ LLM-Pet-Test/
 
 | 文件 | 用途 |
 |------|------|
-| [start_pc.py](start_pc.py) | **PC 一键启动脚本。** 以子进程方式启动 `pc/server.py` 和 `pc/comm/pc_client.py`，Ctrl+C 同时停止。 |
+| [start_pc.py](start_pc.py) | **PC 一键启动脚本。** 以 4 个子进程启动 Server、PC usage monitor、DeepFace worker 和 Vision adapter；日志共用一个 Terminal，Ctrl+C 同时停止。 |
 | [pi/start.py](pi/start.py) | **Pi 一键启动脚本。** 以子进程方式启动 `pi/server.py`、`pi/comm/pi_post.py` 和 `pi/voice_loop.py`。 |
 
 #### 2. PC 核心模块 — `pc/`
@@ -552,7 +590,7 @@ LLM-Pet-Test/
 
 ### 代码执行流程
 
-#### 流程 A：传感器驱动决策（约每 10 秒一次）
+#### 流程 A：传感器驱动决策（每次上传检查，再经 decision gate）
 
 ```
 1. Pi 传感器（情绪/边缘/障碍物）──POST /pi/upload──→ pc/server.py
@@ -561,20 +599,17 @@ LLM-Pet-Test/
    → 将 Pi + PC 数据融合为统一 JSON
    → 状态去重（未变化则跳过）
 4. pc/server.py: _handle_fusion()
-   → 调用 pc/agent.py: run_agent(state_str)
-5. pc/agent.py: _call_with_timeout()
-   → LangGraph agent.invoke() + System Prompt
-   → LLM 读取状态 → 决定工具 → 工具执行
-   → 工具失败 → 反思重试（1 次）
-   → 仍失败 → TTS "工具不可用" → noop
-   → 30 秒超时保护
-6. pc/tools.py: 工具执行
-   → 硬件工具 POST 到 Pi 服务器（带认证）
-   → 语音工具返回文字用于 TTS
-7. pc/server.py: 将 play_voice / robot_speak 的文字 POST 到 Pi /speak
-   → 提醒真正在 Pi 上播放出来
-8. 返回响应给调用方
+   → decision gate 检查状态签名变化和 LLM_MIN_INTERVAL_SECONDS
+5. 根据 mode 分流：
+   → dry_run：只打印 fusion input，不调用 LLM
+   → preview：真实调用一次绑定 tool schema 的 LLM，打印观测/选择说明和首个 tool call
+   → normal：run_agent() → 工具执行 → tool result / reflection
+6. 只有 normal mode 可能向 Pi 发送硬件或语音请求
+7. 返回响应给调用方
 ```
+
+这两个 mode flag 只影响传感器 fusion 决策路径。如果两者同时为 `true`，
+`LLM_DRY_RUN` 优先；Pi microphone 原有链路不会被替换或改道。
 
 #### 流程 B：语音聊天（用户对机器人说话）
 
@@ -738,6 +773,19 @@ OPENAI_API_KEY=你的 MiniMax API Key
 OPENAI_BASE_URL=https://api.minimaxi.com/v1
 OPENAI_MODEL=MiniMax-M2.5-highspeed
 
+# 传感器 fusion 的 LLM mode（以 dry-run 为例）
+LLM_DRY_RUN=true
+LLM_PREVIEW_MODE=false
+LLM_MIN_INTERVAL_SECONDS=30
+
+# Vision / fusion 更新与过期参数
+VISION_ANALYSIS_INTERVAL_SECONDS=0.75
+VISION_OBSERVATION_WINDOW_SECONDS=5
+VISION_UPLOAD_INTERVAL_SECONDS=1
+VISION_STALE_AFTER_SECONDS=5
+PC_USAGE_UPLOAD_INTERVAL_SECONDS=10
+USAGE_STALE_AFTER_SECONDS=15
+
 # Pi 硬件服务器地址（PC 使用）
 PI_BASE_URL=http://<树莓派IP>:8000
 
@@ -764,7 +812,7 @@ VAD_ENERGY_THRESHOLD=0.03
 #### 第五步：启动 PC 服务器
 
 ```bash
-# 方式 A：一键启动（服务器 + 屏幕监控）
+# 方式 A：一键启动完整 PC 链路（4 个子进程）
 python start_pc.py
 
 # 方式 B：仅启动服务器
@@ -777,6 +825,30 @@ python pc/server.py
 - `POST /pc/upload` — 接收 PC 屏幕使用数据
 - `POST /voice` — 语音聊天（文字 → LLM → 回复）
 - `POST /transcribe` — 语音识别（音频 → 文字）
+
+PC-only Preview 可以只用一个 PowerShell Terminal：
+
+```powershell
+$env:LLM_DRY_RUN="false"
+$env:LLM_PREVIEW_MODE="true"
+$env:LLM_MIN_INTERVAL_SECONDS="30"
+python start_pc.py
+```
+
+四个子进程的日志会显示在同一个 Terminal。主要看 Server 打印的 `[Fusion]`、
+`[Decision]`、`LLM PREVIEW INPUT` 和 `LLM PREVIEW OUTPUT`。Preview 会调用真实
+LLM 选 tool，并在同一次响应里说明它看到的状态和选择原因，但不执行
+tool、不请求 Pi。如果供应商未返回文字，日志会将本地生成的说明标为 `fallback`。
+
+三种配置的含义：
+
+- `LLM_DRY_RUN=true`：不调用 LLM，只看完整 fusion input。
+- Dry-run 为 false、`LLM_PREVIEW_MODE=true`：调用真实 LLM 一次，查看观测说明和 tool call。
+- 两者都为 false：正常 LLM + tools；陪伴工作模式建议从
+  `LLM_MIN_INTERVAL_SECONDS=300` 开始。
+
+现有 Vision CLI 参数（如 `--interval`、`--observation-window`）会覆盖环境变量默认值。
+完整参数和 dry-run / preview / normal 三套推荐配置见 `.env.example`。
 
 #### 第六步：（可选）在树莓派上运行
 

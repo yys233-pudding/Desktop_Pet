@@ -24,13 +24,20 @@ import sys
 import time
 import requests
 from datetime import datetime
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+from dotenv import load_dotenv
+
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, PROJECT_ROOT)
+load_dotenv(os.path.join(PROJECT_ROOT, ".env"))
 
 from comm.auth import get_secret_headers
 
 # ── Configuration ───────────────────────────────────────────────────────────
-API_URL = "http://localhost:8001/pc/upload"
-SEND_INTERVAL = 10  # Collect and send every N seconds
+PC_SERVER_BASE_URL = os.getenv("PC_BASE_URL", "http://localhost:8001").rstrip("/")
+API_URL = f"{PC_SERVER_BASE_URL}/pc/upload"
+SEND_INTERVAL = max(
+    0.1, float(os.getenv("PC_USAGE_UPLOAD_INTERVAL_SECONDS", "10"))
+)
 
 # ── Platform-specific foreground-app detection ──────────────────────────────
 _SYSTEM = platform.system()

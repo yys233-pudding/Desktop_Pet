@@ -9,10 +9,19 @@ import sys
 import threading
 import copy
 from collections import deque
+from dotenv import load_dotenv
 from PIL import Image, ImageDraw, ImageFont
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, PROJECT_ROOT)
+load_dotenv(os.path.join(PROJECT_ROOT, ".env"))
+
+DEFAULT_ANALYSIS_INTERVAL_SECONDS = max(
+    0.0, float(os.getenv("VISION_ANALYSIS_INTERVAL_SECONDS", "0.75"))
+)
+DEFAULT_OBSERVATION_WINDOW_SECONDS = max(
+    0.0, float(os.getenv("VISION_OBSERVATION_WINDOW_SECONDS", "5"))
+)
 
 from comm.vision_state import VisionSnapshotWriter
 from pc.vision.camera_source import PCCameraSource
@@ -323,10 +332,18 @@ def main():
         default=os.path.join(os.path.dirname(os.path.abspath(__file__)), 'latest_emotion.json'),
         help='Single-record live Vision snapshot',
     )
-    parser.add_argument('--interval', type=float, default=0.75,
-                        help='Analysis interval in seconds (default: 0.75)')
-    parser.add_argument('--observation-window', type=float, default=5.0,
-                        help='Rolling emotion averaging window in seconds (default: 5)')
+    parser.add_argument(
+        '--interval',
+        type=float,
+        default=DEFAULT_ANALYSIS_INTERVAL_SECONDS,
+        help='Analysis interval in seconds (default: env or 0.75)',
+    )
+    parser.add_argument(
+        '--observation-window',
+        type=float,
+        default=DEFAULT_OBSERVATION_WINDOW_SECONDS,
+        help='Rolling emotion averaging window in seconds (default: env or 5)',
+    )
     args = parser.parse_args()
 
     snapshot_writer = VisionSnapshotWriter(

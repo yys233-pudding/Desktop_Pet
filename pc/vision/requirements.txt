@@ -1,41 +1,97 @@
 # Desktop Pet - full project Python dependencies
-# Tested on macOS arm64 with Python 3.10/3.11.
 #
-# From the repository root:
-#   source pc/vision/.venv/bin/activate
+# Supported development environment:
+#   - Python 3.11
+#   - Windows 10/11
+#   - macOS arm64
+#
+# Recommended setup from repository root:
+#
+#   uv venv --python 3.11 --seed .venv-pc
+#
+# Windows PowerShell:
+#   .venv-pc\Scripts\Activate.ps1
+#
+# macOS/Linux:
+#   source .venv-pc/bin/activate
+#
+# Then:
+#   python -m pip install --upgrade pip
 #   python -m pip install -r pc/vision/requirements.txt
 
+
+# -------------------------------------------------------------------
 # LLM and agent
+# -------------------------------------------------------------------
+
 openai>=1.0.0
 anthropic
+
 langgraph>=0.2.0
 langchain-openai>=0.1.0
 langchain-core>=0.2.0
+
 tenacity>=8.2.0
 
+
+# -------------------------------------------------------------------
 # Configuration, HTTP, and servers
+# -------------------------------------------------------------------
+
 python-dotenv>=1.0.0
 requests>=2.31.0
+
 fastapi>=0.110.0
 uvicorn>=0.29.0
+
 pydantic>=2.0.0,<3.0.0
+
+# Used by application code / libraries that still depend on httpx.
 httpx>=0.23.0,<1.0.0
 
+# Required by the current Starlette TestClient implementation.
+# Keep alongside httpx; they are separate packages.
+httpx2
+
+
+# -------------------------------------------------------------------
 # Tests
+# -------------------------------------------------------------------
+
 pytest>=7.4.0
 pytest-asyncio>=0.21.0
 
+
+# -------------------------------------------------------------------
 # Voice, STT, and TTS
+# -------------------------------------------------------------------
+
 edge-tts
 pyttsx3
+
 openai-whisper==20250625
+
 sounddevice==0.5.5
 soundfile==0.14.0
 
-# Vision - keep this compatibility set together
+
+# -------------------------------------------------------------------
+# Vision
+#
+# IMPORTANT:
+# Keep TensorFlow / tf-keras / NumPy compatibility versions together.
+#
+# DeepFace / RetinaFace can fail with newer TensorFlow + Keras 3
+# combinations unless tf-keras is installed. We intentionally pin
+# TensorFlow and tf-keras to 2.15.x for the Python 3.11 PC environment.
+# -------------------------------------------------------------------
+
 deepface==0.0.95
+
 tensorflow==2.15.0
 tf-keras==2.15.0
+
+numpy==1.24.3
+
 opencv-python==4.10.0.84
 Pillow==12.2.0
-numpy==1.24.3

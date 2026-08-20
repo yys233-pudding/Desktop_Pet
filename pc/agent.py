@@ -37,7 +37,13 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from typing import Annotated, TypedDict
 
 from dotenv import load_dotenv
-from langchain_core.messages import AIMessage, SystemMessage, ToolMessage, trim_messages
+from langchain_core.messages import (
+    AIMessage,
+    HumanMessage,
+    SystemMessage,
+    ToolMessage,
+    trim_messages,
+)
 from langchain_openai import ChatOpenAI
 from langgraph.graph import StateGraph, START, END
 from langgraph.graph.message import add_messages
@@ -50,7 +56,11 @@ logger = logging.getLogger(__name__)
 load_dotenv()
 
 # ── Timeout Configuration ───────────────────────────────────────────────────
-_AGENT_TIMEOUT = 30  # Seconds, total timeout for entire Agent call (LLM + tools + reflection)
+_AGENT_TIMEOUT = max(0.1, float(os.getenv("LLM_AGENT_TIMEOUT_SECONDS", "30")))
+_LLM_REQUEST_TIMEOUT = max(
+    0.1, float(os.getenv("LLM_REQUEST_TIMEOUT_SECONDS", "30"))
+)
+_LLM_MAX_RETRIES = max(0, int(os.getenv("LLM_MAX_RETRIES", "3")))
 
 # ── System Prompt ───────────────────────────────────────────────────────────
 SYSTEM_PROMPT = """
@@ -125,6 +135,19 @@ RULES:
 - Safety first: emergency_stop overrides everything else.
 """.strip()
 
+PREVIEW_EXPLANATION_INSTRUCTION = """
+DEVELOPMENT PREVIEW OUTPUT REQUIREMENT:
+- Keep the same decision priorities and call exactly one tool.
+- In the SAME response, also put one concise Chinese sentence in the assistant
+  text explaining what current sensor state you observed and why you selected
+  that tool. Explain noop selections too.
+- Only describe signals present in the supplied fusion state. If
+  emotion.stale is true or face_detected is false, say that there is no fresh,
+  reliable face/emotion observation; do not describe the neutral fallback as
+  a detected neutral emotion.
+- Do not call any additional tool for the explanation.
+""".strip()
+
 # ── Chat System Prompt (for voice chat, with memory) ───────────────────────
 CHAT_SYSTEM_PROMPT = """
 You are Pip, a caring desktop robot pet with memory.
@@ -162,8 +185,8 @@ llm = ChatOpenAI(
     model=os.getenv("OPENAI_MODEL", "MiniMax-M2.5-highspeed"),
     api_key=os.getenv("OPENAI_API_KEY"),
     base_url=os.getenv("OPENAI_BASE_URL"),
-    max_retries=3,          # Auto-retry 3 times on API rate limit/timeout (exponential backoff)
-    timeout=30,             # Single request timeout 30 seconds
+    max_retries=_LLM_MAX_RETRIES,
+    timeout=_LLM_REQUEST_TIMEOUT,
 )
 
 # ── State Machine Agent (explicit StateGraph, replaces create_react_agent) ──
@@ -450,7 +473,7 @@ def _call_with_timeout(target_agent, messages: list, max_retries: int = 1) -> di
             future = pool.submit(_run_with_reflection, target_agent, messages, max_retries)
             return future.result(timeout=_AGENT_TIMEOUT)
     except FutureTimeout:
-        logger.warning("[Agent] Call timed out (>%ds), TTS announces busy", _AGENT_TIMEOUT)
+        logger.warning("[Agent] Call timed out (>%gs), TTS announces busy", _AGENT_TIMEOUT)
         try:
             tts_speak("The system is busy; please try again later.", tone="warning")
         except Exception as tts_err:
@@ -462,6 +485,92 @@ def _call_with_timeout(target_agent, messages: list, max_retries: int = 1) -> di
 
 
 # ── Public Interface ────────────────────────────────────────────────────────
+def _sensor_user_message(state_str: str) -> str:
+    """Build the shared sensor-state user message for normal and preview modes."""
+    return f"Current system state:\n{state_str}"
+
+
+def _message_content_text(content) -> str:
+    """Normalize text returned by OpenAI-compatible LangChain providers."""
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        parts = []
+        for block in content:
+            if isinstance(block, str):
+                parts.append(block)
+            elif isinstance(block, dict) and block.get("text"):
+                parts.append(str(block["text"]))
+        return " ".join(parts).strip()
+    return str(content or "").strip()
+
+
+def _fallback_preview_explanation(state_str: str, tool_name: str) -> str:
+    """Transparent local fallback when a provider omits assistant text."""
+    try:
+        fusion = json.loads(state_str)
+    except (TypeError, json.JSONDecodeError):
+        return f"模型未返回文字说明；它选择了 {tool_name}。"
+
+    emotion = fusion.get("emotion") or {}
+    if emotion.get("stale"):
+        observation = "Vision 已过期，没有可靠的当前人脸或情绪"
+    elif emotion.get("face_detected"):
+        observed = emotion.get("emotion", "unknown")
+        observation = f"Vision 检测到当前情绪为 {observed}"
+    else:
+        observation = "Vision 当前没有检测到人脸"
+    return f"模型未返回文字说明；{observation}，它选择了 {tool_name}。"
+
+
+def preview_agent_decision(state_str: str) -> dict:
+    """Return the real model's first tool call without executing any tool.
+
+    This bypasses the LangGraph tool and reflection nodes. It makes exactly
+    one invocation using the same system prompt, model client, and bound tool
+    schemas as a normal sensor decision.
+    """
+    response = _llm_with_tools.invoke([
+        SystemMessage(
+            content=f"{SYSTEM_PROMPT}\n\n{PREVIEW_EXPLANATION_INSTRUCTION}"
+        ),
+        HumanMessage(content=_sensor_user_message(state_str)),
+    ])
+    tool_calls = getattr(response, "tool_calls", None) or []
+    explanation = _message_content_text(getattr(response, "content", ""))
+    explanation_source = "model" if explanation else "fallback"
+    if not tool_calls:
+        if not explanation:
+            explanation = _fallback_preview_explanation(state_str, "noop")
+        return {
+            "tool": "noop",
+            "args": {},
+            "result": "Preview response contained no tool call; nothing executed.",
+            "explanation": explanation,
+            "explanation_source": explanation_source,
+            "speak_text": "",
+        }
+
+    first = tool_calls[0]
+    tool_name = first.get("name", "noop")
+    args = first.get("args") or {}
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except json.JSONDecodeError:
+            args = {"raw": args}
+    if not explanation:
+        explanation = _fallback_preview_explanation(state_str, tool_name)
+    return {
+        "tool": tool_name,
+        "args": args,
+        "result": "Preview only; tool was not executed.",
+        "explanation": explanation,
+        "explanation_source": explanation_source,
+        "speak_text": "",
+    }
+
+
 def run_agent(state_str: str) -> dict:
     """
     Stateless call (for sensor data decisions).
@@ -474,7 +583,7 @@ def run_agent(state_str: str) -> dict:
 
     Returns: {"tool": "<name>", "args": {...}, "result": "..."}
     """
-    messages = [("user", f"Current system state:\n{state_str}")]
+    messages = [("user", _sensor_user_message(state_str))]
     return _call_with_timeout(agent, messages, max_retries=1)
 
 

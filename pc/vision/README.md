@@ -19,6 +19,10 @@ Run
 python pc/vision/emotion_detector.py --camera 0 --interval 0.75 --observation-window 5 --output pc/vision/detections.json --latest-output pc/vision/latest_emotion.json
 ```
 
+Without explicit CLI flags, `--interval` and `--observation-window` read
+`VISION_ANALYSIS_INTERVAL_SECONDS` and
+`VISION_OBSERVATION_WINDOW_SECONDS` from `.env`. Explicit CLI values win.
+
 Press `q` to quit the live window. The script will optionally save detected emotions to the JSON file.
 
 In another terminal, upload new snapshot sequences to the PC Server:
@@ -28,6 +32,8 @@ python pc/vision/vision_adapter.py --input pc/vision/latest_emotion.json --serve
 ```
 
 The adapter validates the snapshot and sends it to `POST /vision/upload`.
+Its default polling interval comes from `VISION_UPLOAD_INTERVAL_SECONDS`;
+an explicit `--interval` value wins.
 `pc/server.py` stores the latest Vision and PC usage values independently,
 checks freshness, and only then builds the JSON supplied to `run_agent()`.
 The LLM never reads either JSON file directly.
