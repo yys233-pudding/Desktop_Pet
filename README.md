@@ -209,6 +209,17 @@ pip install -r requirements.txt
 
 This installs: `langgraph`, `langchain-openai`, `openai`, `anthropic`, `fastapi`, `uvicorn`, `edge-tts`, `pyttsx3`, `openai-whisper`, `sounddevice`, `soundfile`, `numpy`, `requests`, `python-dotenv`, `tenacity`, `pytest`.
 
+##### macOS FFmpeg dependency (PC speech recognition)
+
+Whisper requires the `ffmpeg` command-line program on the Mac running `pc/server.py`. Install and verify it before testing `/transcribe`:
+
+```bash
+brew install ffmpeg
+ffmpeg -version
+```
+
+If `brew` is unavailable, install Homebrew from <https://brew.sh/> first. Restart `pc/server.py` after installing FFmpeg so the server inherits the updated `PATH`.
+
 ##### Raspberry Pi audio dependencies
 
 On Raspberry Pi OS, install the system audio tools and PortAudio first:
@@ -232,6 +243,42 @@ python -m pip install -r pi/requirements.txt
 
 These packages provide microphone capture (`sounddevice` + PortAudio), array processing (`numpy`), offline speech (`espeak-ng`), online TTS playback (`edge-tts` + `mpg123`), audio effects (`sox`), and ALSA playback utilities (`aplay`).
 
+##### MAX98357A I2S speaker setup (Raspberry Pi 5)
+
+Power off the Pi before changing the wiring. Connect by pin label, not wire color:
+
+| MAX98357A | Raspberry Pi 5 |
+|---|---|
+| `VIN` | 5V, physical pin 2 or 4 |
+| `GND` | GND, physical pin 6 |
+| `BCLK` | GPIO18, physical pin 12 |
+| `LRC` / `LRCLK` / `WS` | GPIO19, physical pin 35 |
+| `DIN` | GPIO21, physical pin 40 |
+| `SPK+` / `SPK-` | Speaker positive/negative terminals |
+
+Never connect `SPK-` to ground. In `/boot/firmware/config.txt`, comment out `dtparam=audio=on` and add:
+
+```ini
+dtparam=i2s=on
+dtoverlay=max98357a,no-sdmode
+```
+
+Reboot, confirm that `aplay -l` lists `MAX98357A`, then make it the default ALSA output in `~/.asoundrc`:
+
+```text
+pcm.!default {
+    type plug
+    slave.pcm "hw:MAX98357A,0"
+}
+
+ctl.!default {
+    type hw
+    card MAX98357A
+}
+```
+
+Test the default output with `speaker-test -c 2 -t sine -f 440 -l 1`.
+
 #### Step 4: Configure Environment Variables
 
 Create a `.env` file in the project root:
@@ -242,8 +289,11 @@ OPENAI_API_KEY=your_minimax_api_key_here
 OPENAI_BASE_URL=https://api.minimaxi.com/v1
 OPENAI_MODEL=MiniMax-M2.5-highspeed
 
-# Pi connection
+# Pi hardware server address (used by the PC)
 PI_BASE_URL=http://<pi_ip>:8000
+
+# PC LLM server address (required on the Pi)
+PC_BASE_URL=http://<pc_ip>:8001
 
 # Shared secret (must match on both PC and Pi)
 PET_SECRET=desktop-pet-dev-secret-2026
@@ -253,6 +303,11 @@ TTS_VOICE=zh-CN-XiaoxiaoNeural
 
 # Optional: Whisper model size (tiny/base/small)
 WHISPER_MODEL=base
+
+# Pi microphone/VAD settings (EMEET C950 example)
+VOICE_SAMPLE_RATE=48000
+VOICE_INPUT_DEVICE=1
+VAD_ENERGY_THRESHOLD=0.03
 ```
 
 > **Never commit `.env` to Git** — it's already in `.gitignore`.
@@ -603,6 +658,17 @@ pip install -r requirements.txt
 
 将安装以下包：`langgraph`、`langchain-openai`、`openai`、`anthropic`、`fastapi`、`uvicorn`、`edge-tts`、`pyttsx3`、`openai-whisper`、`sounddevice`、`soundfile`、`numpy`、`requests`、`python-dotenv`、`tenacity`、`pytest`。
 
+##### macOS FFmpeg 依赖（PC 语音识别）
+
+Whisper 需要在运行 `pc/server.py` 的 Mac 上使用 `ffmpeg` 命令。测试 `/transcribe` 前先安装并验证：
+
+```bash
+brew install ffmpeg
+ffmpeg -version
+```
+
+如果没有 `brew`，请先从 <https://brew.sh/> 安装 Homebrew。安装 FFmpeg 后必须重启 `pc/server.py`，让服务器获得更新后的 `PATH`。
+
 ##### 树莓派音频依赖
 
 在 Raspberry Pi OS 上，先安装系统音频工具和 PortAudio：
@@ -626,6 +692,42 @@ python -m pip install -r pi/requirements.txt
 
 这些依赖分别提供麦克风录音（`sounddevice` + PortAudio）、数组处理（`numpy`）、离线语音（`espeak-ng`）、在线 TTS 播放（`edge-tts` + `mpg123`）、音频效果（`sox`）以及 ALSA 播放工具（`aplay`）。
 
+##### MAX98357A I2S 喇叭配置（Raspberry Pi 5）
+
+改动接线前先关闭 Pi 电源。必须根据针脚标签接线，不要只看线的颜色：
+
+| MAX98357A | Raspberry Pi 5 |
+|---|---|
+| `VIN` | 5V，物理针脚 2 或 4 |
+| `GND` | GND，物理针脚 6 |
+| `BCLK` | GPIO18，物理针脚 12 |
+| `LRC` / `LRCLK` / `WS` | GPIO19，物理针脚 35 |
+| `DIN` | GPIO21，物理针脚 40 |
+| `SPK+` / `SPK-` | 喇叭正极/负极 |
+
+不要把 `SPK-` 接到 GND。在 `/boot/firmware/config.txt` 中注释掉 `dtparam=audio=on`，然后加入：
+
+```ini
+dtparam=i2s=on
+dtoverlay=max98357a,no-sdmode
+```
+
+重启后用 `aplay -l` 确认出现 `MAX98357A`，再在 `~/.asoundrc` 中将其设为默认 ALSA 输出：
+
+```text
+pcm.!default {
+    type plug
+    slave.pcm "hw:MAX98357A,0"
+}
+
+ctl.!default {
+    type hw
+    card MAX98357A
+}
+```
+
+使用 `speaker-test -c 2 -t sine -f 440 -l 1` 测试默认输出。
+
 #### 第四步：配置环境变量
 
 在项目根目录创建 `.env` 文件：
@@ -636,8 +738,11 @@ OPENAI_API_KEY=你的 MiniMax API Key
 OPENAI_BASE_URL=https://api.minimaxi.com/v1
 OPENAI_MODEL=MiniMax-M2.5-highspeed
 
-# Pi 连接地址
+# Pi 硬件服务器地址（PC 使用）
 PI_BASE_URL=http://<树莓派IP>:8000
+
+# PC LLM 服务器地址（Pi 必填）
+PC_BASE_URL=http://<PC的IP>:8001
 
 # 共享密钥（PC 和 Pi 必须一致）
 PET_SECRET=desktop-pet-dev-secret-2026
@@ -647,6 +752,11 @@ TTS_VOICE=zh-CN-XiaoxiaoNeural
 
 # 可选：Whisper 模型大小（tiny/base/small）
 WHISPER_MODEL=base
+
+# Pi 麦克风/VAD 设置（EMEET C950 示例）
+VOICE_SAMPLE_RATE=48000
+VOICE_INPUT_DEVICE=1
+VAD_ENERGY_THRESHOLD=0.03
 ```
 
 > **绝对不要将 `.env` 提交到 Git** — 已在 `.gitignore` 中排除。

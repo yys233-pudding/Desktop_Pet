@@ -40,7 +40,7 @@ from comm.vision_state import (
 )
 
 # ── Configuration ───────────────────────────────────────────────────────────
-PC_BASE_URL = os.getenv("PC_BASE_URL", "http://10.21.31.87:8001")  # PC server listens on 8001
+PC_BASE_URL = os.getenv("PC_BASE_URL", "").strip()  # PC server listens on 8001
 UPLOAD_URL = f"{PC_BASE_URL}/pi/upload"
 SEND_INTERVAL = 10  # Send every N seconds (matches LLM decision cycle)
 VISION_JSON_PATH = os.getenv(
@@ -117,6 +117,11 @@ def build_sensor_data(vision_json_path: str = VISION_JSON_PATH) -> dict:
 
 
 def main():
+    if not PC_BASE_URL:
+        print("[Pi Post] ERROR: PC_BASE_URL is required.")
+        print("Add PC_BASE_URL=http://<pc-ip>:8001 to the repository-root .env file.")
+        sys.exit(2)
+
     print(f"[Pi Post] Starting data push → {UPLOAD_URL}")
     print(f"[Pi Post] Send interval: {SEND_INTERVAL}s")
     print(f"[Pi Post] Vision JSON: {VISION_JSON_PATH}")
