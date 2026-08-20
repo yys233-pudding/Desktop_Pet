@@ -7,6 +7,7 @@ import os
 os.environ.setdefault("OPENAI_API_KEY", "test-key-not-real")
 
 import copy
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -90,22 +91,133 @@ def test_upload_dedup_skips_jitter_but_triggers_on_real_change(monkeypatch):
     monkeypatch.setattr(server, "run_agent", fake_run_agent)
     monkeypatch.setattr(server, "_pi_state", None)
     monkeypatch.setattr(server, "_pc_state", None)
+    monkeypatch.setattr(server, "_vision_state", None)
     monkeypatch.setattr(server, "_last_signature", None)
+    monkeypatch.setattr(server, "_last_decision_at", None)
+    monkeypatch.setattr(server, "LLM_MIN_INTERVAL_SECONDS", 0.0)
 
     client = TestClient(server.app, headers=get_secret_headers())
 
     # First upload → decision
-    r1 = client.post("/pi/upload", json=_pi_payload())
+    now = time.time()
+    r1 = client.post("/pi/upload", json=_pi_payload(timestamp=now))
     assert r1.status_code == 200
     assert r1.json()["msg"] == "Decision complete"
     assert len(calls) == 1
 
     # Jitter-only change (timestamp + confidence) → deduped, no LLM call
-    r2 = client.post("/pi/upload", json=_pi_payload(timestamp=1002.0, confidence=0.91))
+    r2 = client.post("/pi/upload", json=_pi_payload(timestamp=now + 0.1, confidence=0.91))
     assert r2.json()["msg"] == "no change"
     assert len(calls) == 1
 
     # Real change (emotion) → new decision
-    r3 = client.post("/pi/upload", json=_pi_payload(timestamp=1004.0, emotion="happy"))
+    r3 = client.post("/pi/upload", json=_pi_payload(timestamp=now + 0.2, emotion="happy"))
     assert r3.json()["msg"] == "Decision complete"
     assert len(calls) == 2
+
+
+def _vision_payload(sequence=1, emotion="sad", captured_at=None) -> dict:
+    return {
+        "schema_version": 1,
+        "source": "pc_camera",
+        "captured_at": time.time() if captured_at is None else captured_at,
+        "sequence": sequence,
+        "face_detected": True,
+        "dominant_emotion": emotion,
+        "confidence": 0.83,
+        "emotions": {emotion: 83.0},
+        "observation_window_s": 5.0,
+        "detector_status": "ok",
+    }
+
+
+def test_latest_value_fusion_uses_independent_timestamps(monkeypatch):
+    monkeypatch.setattr(server, "VISION_STALE_AFTER_SECONDS", 5.0)
+    monkeypatch.setattr(server, "USAGE_STALE_AFTER_SECONDS", 15.0)
+    monkeypatch.setattr(server, "_pi_state", None)
+    monkeypatch.setattr(server, "_vision_state", _vision_payload(captured_at=100.1))
+    monkeypatch.setattr(server, "_pc_state", {
+        "device": "pc_001",
+        "timestamp": 101.7,
+        "app_usage": {
+            "current_app": "VSCode",
+            "continuous_time_minutes": 30.0,
+            "today_total_time_minutes": 60.0,
+        },
+    })
+
+    fusion = server._build_fusion_state(now=102.0)
+
+    assert fusion["emotion"]["emotion"] == "sad"
+    assert fusion["emotion"]["captured_at"] == 100.1
+    assert fusion["emotion"]["stale"] is False
+    assert fusion["usage"]["current_app"] == "VSCode"
+    assert fusion["usage"]["continuous_time"] == 1800.0
+    assert fusion["usage"]["captured_at"] == 101.7
+    assert fusion["usage"]["stale"] is False
+
+
+def test_stale_vision_is_marked_and_not_used_for_emotion(monkeypatch):
+    monkeypatch.setattr(server, "VISION_STALE_AFTER_SECONDS", 5.0)
+    monkeypatch.setattr(server, "_pi_state", None)
+    monkeypatch.setattr(server, "_pc_state", None)
+    monkeypatch.setattr(server, "_vision_state", _vision_payload(captured_at=90.0))
+
+    fusion = server._build_fusion_state(now=100.0)
+
+    assert fusion["emotion"]["stale"] is True
+    assert fusion["emotion"]["face_detected"] is False
+    assert fusion["emotion"]["emotion"] == "neutral"
+    assert fusion["emotion"]["confidence"] == 0
+
+
+def test_minimum_interval_delays_changed_state_until_next_update(monkeypatch):
+    calls = []
+    clock = {"value": 100.0}
+
+    monkeypatch.setattr(server, "run_agent", lambda state: calls.append(state) or {
+        "tool": "noop", "args": {}, "result": ""
+    })
+    monkeypatch.setattr(server, "_play_action_on_pi", lambda action: None)
+    monkeypatch.setattr(server.time, "monotonic", lambda: clock["value"])
+    monkeypatch.setattr(server, "LLM_DRY_RUN", False)
+    monkeypatch.setattr(server, "LLM_MIN_INTERVAL_SECONDS", 5.0)
+    monkeypatch.setattr(server, "_pi_state", None)
+    monkeypatch.setattr(server, "_pc_state", None)
+    monkeypatch.setattr(server, "_vision_state", None)
+    monkeypatch.setattr(server, "_last_signature", None)
+    monkeypatch.setattr(server, "_last_decision_at", None)
+
+    client = TestClient(server.app, headers=get_secret_headers())
+    first = client.post("/vision/upload", json=_vision_payload(sequence=1, emotion="sad"))
+    assert first.json()["msg"] == "Decision complete"
+
+    clock["value"] = 102.0
+    gated = client.post("/vision/upload", json=_vision_payload(sequence=2, emotion="happy"))
+    assert gated.json()["msg"] == "minimum interval"
+
+    clock["value"] = 106.0
+    retried = client.post("/vision/upload", json=_vision_payload(sequence=3, emotion="happy"))
+    assert retried.json()["msg"] == "Decision complete"
+    assert len(calls) == 2
+
+
+def test_llm_dry_run_does_not_call_cloud_agent(monkeypatch):
+    def must_not_run(_state):
+        raise AssertionError("run_agent must not be called in dry-run")
+
+    monkeypatch.setattr(server, "run_agent", must_not_run)
+    monkeypatch.setattr(server, "LLM_DRY_RUN", True)
+    monkeypatch.setattr(server, "LLM_MIN_INTERVAL_SECONDS", 0.0)
+    monkeypatch.setattr(server, "_pi_state", None)
+    monkeypatch.setattr(server, "_pc_state", None)
+    monkeypatch.setattr(server, "_vision_state", None)
+    monkeypatch.setattr(server, "_last_signature", None)
+    monkeypatch.setattr(server, "_last_decision_at", None)
+
+    client = TestClient(server.app, headers=get_secret_headers())
+    response = client.post("/vision/upload", json=_vision_payload())
+
+    assert response.status_code == 200
+    assert response.json()["msg"] == "Decision complete"
+    assert response.json()["action"]["tool"] == "dry_run"

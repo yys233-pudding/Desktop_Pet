@@ -33,6 +33,9 @@ Sensor data (emotion / screen time / edge detection)
 │                │       └── pc/tools.py (MCP tools)      │
 │                └── pc/comm/pc_client.py (screen monitor)│
 │                                                         │
+│  pc/vision/emotion_detector.py → latest_emotion.json    │
+│  pc/vision/vision_adapter.py  → POST /vision/upload     │
+│                                                         │
 │  voice_loop.py  (standalone voice mode, optional)       │
 └──────────────────────┬──────────────────────────────────┘
                        │ HTTP (with X-Pet-Secret auth)
@@ -102,8 +105,9 @@ Sensor data (emotion / screen time / edge detection)
 #### Flow A: Sensor-Driven Decision (every ~10 seconds)
 
 ```
-1. Pi sensors (emotion/edge/obstacle) ──POST /pi/upload──→ pc/server.py
-2. PC screen monitor                ──POST /pc/upload──→ pc/server.py
+1. Vision adapter ──POST /vision/upload──→ pc/server.py
+2. Pi sensors (legacy emotion/edge/obstacle) ──POST /pi/upload──→ pc/server.py
+3. PC screen monitor ──POST /pc/upload──→ pc/server.py
 3. pc/server.py: _build_fusion_state()
    → merges Pi + PC data into unified JSON
    → state deduplication (skip if unchanged)
@@ -265,10 +269,44 @@ python pc/server.py
 
 The server starts on `http://0.0.0.0:8001` with these endpoints:
 - `GET /` — health check
+- `POST /vision/upload` — receive a standardized device-independent Vision snapshot
 - `POST /pi/upload` — receive Pi sensor data
 - `POST /pc/upload` — receive PC screen usage data
 - `POST /voice` — voice chat (text → LLM → reply)
 - `POST /transcribe` — STT (audio → text)
+
+#### PC-only Vision → fusion dry run (no Raspberry Pi)
+
+Open four PowerShell terminals in the repository root and activate the same
+virtual environment in each terminal.
+
+```powershell
+# Terminal 1: server; no cloud LLM or hardware calls
+$env:LLM_DRY_RUN="true"
+$env:LLM_MIN_INTERVAL_SECONDS="5"
+$env:VISION_STALE_AFTER_SECONDS="5"
+$env:USAGE_STALE_AFTER_SECONDS="15"
+python pc/server.py
+```
+
+```powershell
+# Terminal 2: PC usage monitor
+python pc/comm/pc_client.py
+```
+
+```powershell
+# Terminal 3: PC camera + DeepFace worker
+python pc/vision/emotion_detector.py --camera 0 --interval 0.75 --observation-window 5 --output pc/vision/detections.json --latest-output pc/vision/latest_emotion.json
+```
+
+```powershell
+# Terminal 4: local snapshot adapter
+python pc/vision/vision_adapter.py --input pc/vision/latest_emotion.json --server http://localhost:8001 --interval 1
+```
+
+The server prints the exact latest-value fusion JSON under
+`LLM INPUT (DRY RUN)`. DeepFace analysis and snapshot/upload frequency are
+independent from the configurable LLM decision interval.
 
 #### Step 6: (Optional) Run on Raspberry Pi
 

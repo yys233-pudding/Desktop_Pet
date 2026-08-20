@@ -29,18 +29,35 @@ import logging
 import sys
 import os
 import threading
+import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import asyncio
 
+import requests
 import uvicorn
+from dotenv import load_dotenv
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Optional, Literal
 
-from pc.agent import run_agent, run_chat
-from comm.auth import verify_secret, SECRET_HEADER
+from comm.auth import get_secret_headers, verify_secret, SECRET_HEADER
+from comm.vision_state import normalize_vision_snapshot
+
+load_dotenv()
+
+
+def run_agent(state_str: str) -> dict:
+    """Lazy import keeps LLM_DRY_RUN usable without an API key/client setup."""
+    from pc.agent import run_agent as _run_agent
+    return _run_agent(state_str)
+
+
+def run_chat(text: str, history: list[dict], sensor_state: dict | None = None):
+    """Load the chat agent only when the voice endpoint is actually used."""
+    from pc.agent import run_chat as _run_chat
+    return _run_chat(text, history, sensor_state)
 
 # ── Logging ─────────────────────────────────────────────────────────────────
 logging.basicConfig(
@@ -54,6 +71,25 @@ logger = logging.getLogger(__name__)
 
 # ── FastAPI ─────────────────────────────────────────────────────────────────
 app = FastAPI(title="Desktop Pet LLM Server (LangGraph)", version="3.0.0")
+
+
+def _env_bool(name: str, default: bool = False) -> bool:
+    value = os.getenv(name)
+    if value is None:
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+LLM_DRY_RUN = _env_bool("LLM_DRY_RUN", False)
+LLM_MIN_INTERVAL_SECONDS = max(
+    0.0, float(os.getenv("LLM_MIN_INTERVAL_SECONDS", "5"))
+)
+VISION_STALE_AFTER_SECONDS = max(
+    0.0, float(os.getenv("VISION_STALE_AFTER_SECONDS", "5"))
+)
+USAGE_STALE_AFTER_SECONDS = max(
+    0.0, float(os.getenv("USAGE_STALE_AFTER_SECONDS", "15"))
+)
 
 
 # ── Auth Middleware ─────────────────────────────────────────────────────────
@@ -79,6 +115,24 @@ class EmotionState(BaseModel):
     emotion: Literal["happy", "sad", "angry", "neutral", "fear", "disgust", "surprise"]
     confidence: float
     face_detected: bool
+
+
+class VisionState(BaseModel):
+    """Device-independent live Vision snapshot uploaded by a local adapter."""
+
+    schema_version: Literal[1] = 1
+    source: str
+    captured_at: float
+    sequence: int = Field(ge=0)
+    face_detected: bool
+    dominant_emotion: Optional[
+        Literal["happy", "sad", "angry", "neutral", "fear", "disgust", "surprise"]
+    ] = None
+    confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+    emotions: dict[str, float] = Field(default_factory=dict)
+    observation_window_s: float = Field(default=0.0, ge=0.0)
+    detector_status: Literal["ok", "no_face", "camera_error", "detector_error"]
+    error_message: Optional[str] = None
 
 
 class SafetyState(BaseModel):
@@ -120,9 +174,11 @@ class PCData(BaseModel):
 # Global State Storage
 # =====================================
 
-_pi_state: dict | None = None      # Latest Pi data
-_pc_state: dict | None = None      # Latest PC data
+_pi_state: dict | None = None      # Latest Pi safety/voice + legacy emotion data
+_pc_state: dict | None = None      # Latest PC usage data
+_vision_state: dict | None = None  # Latest device-independent Vision data
 _last_signature: tuple | None = None   # Signature of the last decided state (dedup key)
+_last_decision_at: float | None = None  # Monotonic time of last LLM/dry-run decision
 _agent_lock = asyncio.Lock()       # One LLM run at a time (shared by sensor + voice paths)
 
 # Voice chat related
@@ -161,61 +217,110 @@ def _save_chat_history(history: list[dict]) -> None:
 # Data Fusion Logic
 # =====================================
 
-def _build_fusion_state() -> dict | None:
-    """
-    Fuse Pi data and PC data into the unified format expected by the LLM.
+def _freshness(captured_at: float, stale_after: float, now: float) -> tuple[int | None, bool]:
+    if not captured_at or captured_at <= 0:
+        return None, True
+    age_seconds = max(0.0, now - captured_at)
+    stale = stale_after > 0 and age_seconds > stale_after
+    return round(age_seconds * 1000), stale
 
-    Conversion notes:
-    - Pi's safety.edge_detected  → robot.edge_danger
-    - PC's continuous_time_minutes → usage.continuous_time (converted to seconds)
-    - PC's today_total_time_minutes → usage.today_total (converted to seconds)
-    """
-    if _pi_state is None:
+
+def _build_fusion_state(now: float | None = None) -> dict | None:
+    """Build latest-value fusion; sensor timestamps need not be synchronized."""
+    if _pi_state is None and _pc_state is None and _vision_state is None:
         return None
 
-    # Base: take Pi data directly
-    emotion = _pi_state.get("emotion", {})
-    safety = _pi_state.get("safe", _pi_state.get("safety", {}))
-    voice = _pi_state.get("voice", {})
+    current_time = time.time() if now is None else now
 
-    # Convert safety → robot
+    # Prefer the independent Vision channel. Legacy PiData emotion remains a
+    # compatibility fallback until all Pi deployments migrate.
+    if _vision_state is not None:
+        vision = _vision_state
+    elif _pi_state is not None:
+        legacy_emotion = _pi_state.get("emotion", {})
+        legacy_face = bool(legacy_emotion.get("face_detected", False))
+        vision = {
+            "source": "legacy_pi_upload",
+            "captured_at": _pi_state.get("timestamp", 0),
+            "sequence": 0,
+            "face_detected": legacy_face,
+            "dominant_emotion": legacy_emotion.get("emotion") if legacy_face else None,
+            "confidence": legacy_emotion.get("confidence", 0),
+            "detector_status": "ok" if legacy_face else "no_face",
+        }
+    else:
+        vision = {}
+
+    vision_captured_at = float(vision.get("captured_at", 0) or 0)
+    vision_age_ms, vision_stale = _freshness(
+        vision_captured_at, VISION_STALE_AFTER_SECONDS, current_time
+    )
+    vision_valid = (
+        not vision_stale
+        and vision.get("detector_status") == "ok"
+        and bool(vision.get("face_detected", False))
+        and vision.get("dominant_emotion") is not None
+    )
+    emotion = {
+        "source": vision.get("source", "unavailable"),
+        "face_detected": vision_valid,
+        "emotion": vision.get("dominant_emotion", "neutral") if vision_valid else "neutral",
+        "confidence": vision.get("confidence", 0) if vision_valid else 0,
+        "captured_at": vision_captured_at,
+        "age_ms": vision_age_ms,
+        "stale": vision_stale,
+        "sequence": vision.get("sequence", 0),
+        "detector_status": vision.get("detector_status", "no_face"),
+    }
+
+    safety = (_pi_state or {}).get("safe", (_pi_state or {}).get("safety", {}))
+    voice_state = (_pi_state or {}).get("voice", {})
     robot = {
         "edge_danger": safety.get("edge_detected", False),
         "obstacle_detected": safety.get("obstacle_detected", False),
         "safe_distance_cm": safety.get("safe_distance_cm"),
     }
 
-    # Convert app_usage → usage (minutes → seconds)
+    # PC usage is authoritative. The optional PiData app_usage is only a
+    # backwards-compatible fallback.
     if _pc_state and "app_usage" in _pc_state:
         app = _pc_state["app_usage"]
-    elif "app_usage" in _pi_state and _pi_state["app_usage"]:
+        usage_captured_at = float(_pc_state.get("timestamp", 0) or 0)
+    elif _pi_state and _pi_state.get("app_usage"):
         app = _pi_state["app_usage"]
+        usage_captured_at = float(_pi_state.get("timestamp", 0) or 0)
     else:
         app = {}
+        usage_captured_at = 0.0
 
+    usage_age_ms, usage_stale = _freshness(
+        usage_captured_at, USAGE_STALE_AFTER_SECONDS, current_time
+    )
     usage = {
-        "current_app": app.get("current_app", "unknown"),
-        "continuous_time": app.get("continuous_time_minutes", 0) * 60,
-        "today_total": app.get("today_total_time_minutes", 0) * 60,
+        "current_app": app.get("current_app", "unknown") if not usage_stale else "unknown",
+        "continuous_time": (
+            app.get("continuous_time_minutes", 0) * 60 if not usage_stale else 0
+        ),
+        "today_total": (
+            app.get("today_total_time_minutes", 0) * 60 if not usage_stale else 0
+        ),
+        "captured_at": usage_captured_at,
+        "age_ms": usage_age_ms,
+        "stale": usage_stale,
     }
 
-    fusion = {
-        "device": _pi_state.get("device", "raspberry_pi_01"),
-        "timestamp": _pi_state.get("timestamp", 0),
-        "emotion": {
-            "emotion": emotion.get("emotion", "neutral"),
-            "confidence": emotion.get("confidence", 0),
-            "face_detected": emotion.get("face_detected", False),
-        },
+    device = (_pi_state or _pc_state or {}).get("device", "pc_vision_fusion")
+    return {
+        "device": device,
+        "timestamp": current_time,
+        "emotion": emotion,
         "robot": robot,
         "usage": usage,
         "voice": {
-            "user_speaking": voice.get("user_speaking", False),
-            "last_command": voice.get("last_command"),
+            "user_speaking": voice_state.get("user_speaking", False),
+            "last_command": voice_state.get("last_command"),
         },
     }
-
-    return fusion
 
 def _decision_signature(fusion: dict) -> tuple:
     """Decision-relevant fields only — the dedup key for triggering the LLM.
@@ -230,11 +335,15 @@ def _decision_signature(fusion: dict) -> tuple:
     usage = fusion.get("usage", {})
     voice = fusion.get("voice", {})
     return (
+        emotion.get("source"),
         emotion.get("emotion"),
         emotion.get("face_detected"),
+        emotion.get("stale"),
+        emotion.get("detector_status"),
         robot.get("edge_danger"),
         robot.get("obstacle_detected"),
         usage.get("current_app"),
+        usage.get("stale"),
         int((usage.get("continuous_time") or 0) // 300),
         int((usage.get("today_total") or 0) // 300),
         voice.get("user_speaking"),
@@ -284,53 +393,91 @@ def health_check():
         "msg": "Desktop Pet LLM Server (LangGraph) is running",
         "pi_connected": _pi_state is not None,
         "pc_connected": _pc_state is not None,
+        "vision_connected": _vision_state is not None,
+        "llm_dry_run": LLM_DRY_RUN,
     }
 
 
 # ── Core Processing Logic ──────────────────────────────────────────────────
 async def _handle_fusion() -> JSONResponse:
     """Called when fused state changes to trigger LLM Agent decision."""
-    global _last_signature, _latest_state
+    global _last_signature, _last_decision_at, _latest_state
 
     fusion = _build_fusion_state()
     if fusion is None:
-        return JSONResponse(content={"code": 200, "msg": "Waiting for Pi data..."})
+        return JSONResponse(content={"code": 200, "msg": "Waiting for sensor data..."})
 
     # Update latest state (for voice chat context injection)
     _latest_state = fusion
-
-    # State deduplication: only trigger LLM when decision-relevant fields change
-    # (raw dict compare re-triggered on every upload because of timestamp jitter)
-    signature = _decision_signature(fusion)
-    if signature == _last_signature:
-        logger.debug("[Server] Decision state unchanged, skipping decision")
-        return JSONResponse(content={"code": 200, "msg": "no change"})
+    logger.info(
+        "[Fusion] state updated: vision=%s/%s usage=%s stale(v=%s,u=%s)",
+        fusion["emotion"]["source"],
+        fusion["emotion"]["emotion"],
+        fusion["usage"]["current_app"],
+        fusion["emotion"]["stale"],
+        fusion["usage"]["stale"],
+    )
 
     # Lock: only one LLM call at a time; requests waiting for lock will have updated data
     async with _agent_lock:
-        # Second dedup: may have been processed by previous request while waiting for lock
+        # Rebuild after waiting so a decision always uses the newest values.
+        fusion = _build_fusion_state()
+        _latest_state = fusion
+        signature = _decision_signature(fusion)
         if signature == _last_signature:
-            logger.debug("[Server] Already processed while waiting for lock, skipping")
-            return JSONResponse(content={"code": 200, "msg": "no change"})
+            logger.info("[Decision] skipped: fusion signature unchanged")
+            return JSONResponse(content={
+                "code": 200,
+                "msg": "no change",
+                "fusion_state": fusion,
+            })
 
-        _last_signature = signature
+        decision_now = time.monotonic()
+        if _last_decision_at is not None:
+            elapsed = decision_now - _last_decision_at
+            if elapsed < LLM_MIN_INTERVAL_SECONDS:
+                retry_after = LLM_MIN_INTERVAL_SECONDS - elapsed
+                logger.info(
+                    "[Decision] skipped: minimum interval (retry in %.2fs)", retry_after
+                )
+                return JSONResponse(content={
+                    "code": 200,
+                    "msg": "minimum interval",
+                    "retry_after_seconds": round(retry_after, 3),
+                    "fusion_state": fusion,
+                })
 
         state_str = json.dumps(fusion, ensure_ascii=False, indent=2)
-        logger.info("[Server] Fused state:\n%s", state_str)
+        logger.info("[Decision] triggered")
 
-        try:
-            # Worker thread keeps the event loop responsive:
-            # /voice, /transcribe and health checks keep working during decisions
-            action = await asyncio.to_thread(run_agent, state_str)
-            logger.info("[Server] Agent decision: %s", action)
-        except Exception as e:
-            logger.error("[Server] Agent execution failed: %s", e, exc_info=True)
-            action = {"tool": "noop", "args": {}, "result": f"error: {e}"}
+        if LLM_DRY_RUN:
+            logger.info(
+                "\n================ LLM INPUT (DRY RUN) ================\n"
+                "%s\n"
+                "=====================================================",
+                state_str,
+            )
+            action = {
+                "tool": "dry_run",
+                "args": {},
+                "result": "Cloud LLM call skipped by LLM_DRY_RUN",
+            }
+        else:
+            try:
+                # Worker thread keeps the event loop responsive:
+                # /voice, /transcribe and health checks keep working during decisions
+                action = await asyncio.to_thread(run_agent, state_str)
+                logger.info("[Server] Agent decision: %s", action)
+            except Exception as e:
+                logger.error("[Server] Agent execution failed: %s", e, exc_info=True)
+                action = {"tool": "noop", "args": {}, "result": f"error: {e}"}
 
-        # play_voice / robot_speak only return text — actually speak it on the
-        # Pi. Still inside the lock, so the next decision waits for playback
-        # and reminders can't talk over each other.
-        await asyncio.to_thread(_play_action_on_pi, action)
+            # play_voice / robot_speak only return text — actually speak it on
+            # the Pi. Dry-run never reaches hardware playback.
+            await asyncio.to_thread(_play_action_on_pi, action)
+
+        _last_signature = signature
+        _last_decision_at = decision_now
     return JSONResponse(content={
         "code": 200,
         "msg": "Decision complete",
@@ -339,10 +486,27 @@ async def _handle_fusion() -> JSONResponse:
     })
 
 
-# ── Endpoint 1: Receive Raspberry Pi Data ──────────────────────────────────
+# ── Endpoint 1: Receive device-independent Vision Data ─────────────────────
+@app.post("/vision/upload")
+async def upload_vision_data(data: VisionState):
+    """Receive the latest standardized Vision snapshot from any camera source."""
+    global _vision_state
+    _vision_state = normalize_vision_snapshot(data.model_dump(), allow_legacy=False)
+    logger.info(
+        "[Vision] update received: source=%s seq=%s status=%s face=%s emotion=%s",
+        _vision_state["source"],
+        _vision_state["sequence"],
+        _vision_state["detector_status"],
+        _vision_state["face_detected"],
+        _vision_state["dominant_emotion"],
+    )
+    return await _handle_fusion()
+
+
+# ── Endpoint 2: Receive Raspberry Pi Data ──────────────────────────────────
 @app.post("/pi/upload")
 async def upload_pi_data(data: PiData):
-    """Receive status data pushed by Pi every 2 seconds (emotion + safety + voice)"""
+    """Receive Pi safety/voice data plus legacy bundled emotion state."""
     global _pi_state
     _pi_state = data.model_dump()
 
@@ -353,7 +517,7 @@ async def upload_pi_data(data: PiData):
     return await _handle_fusion()
 
 
-# ── Endpoint 2: Receive PC App Data ────────────────────────────────────────
+# ── Endpoint 3: Receive PC App Data ────────────────────────────────────────
 @app.post("/pc/upload")
 async def upload_pc_data(data: PCData):
     """Receive app usage data pushed by PC every 3 seconds"""
@@ -367,7 +531,7 @@ async def upload_pc_data(data: PCData):
     return await _handle_fusion()
 
 
-# ── Endpoint 3: Voice Chat ─────────────────────────────────────────────────
+# ── Endpoint 4: Voice Chat ─────────────────────────────────────────────────
 @app.post("/voice")
 async def voice_command(request: Request):
     """
@@ -432,7 +596,7 @@ async def voice_command(request: Request):
     })
 
 
-# ── Endpoint 4: Speech Recognition (receive audio, return text) ─────────────
+# ── Endpoint 5: Speech Recognition (receive audio, return text) ─────────────
 @app.post("/transcribe")
 async def transcribe_audio(request: Request):
     """
@@ -496,6 +660,7 @@ if __name__ == "__main__":
     print("   Desktop Pet LLM Server  (LangGraph v3)")
     print(f"   Listening: http://0.0.0.0:8001")
     print("   Endpoints: POST /pi/upload    (Raspberry Pi data)")
+    print("              POST /vision/upload (Vision snapshot)")
     print("              POST /pc/upload    (PC app data)")
     print("              POST /voice        (text chat)")
     print("              POST /transcribe   (audio → text)")

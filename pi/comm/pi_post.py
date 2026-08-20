@@ -24,8 +24,6 @@ Configuration:
     VISION_MAX_AGE_SECONDS: reject camera results older than this (default 30).
 """
 
-import json
-import math
 import os
 import sys
 import time
@@ -35,6 +33,11 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(_
 sys.path.insert(0, PROJECT_ROOT)
 
 from comm.auth import get_secret_headers
+from comm.vision_state import (
+    VisionSnapshotError,
+    emotion_state_from_snapshot,
+    load_vision_snapshot,
+)
 
 # ── Configuration ───────────────────────────────────────────────────────────
 PC_BASE_URL = os.getenv("PC_BASE_URL", "http://10.21.31.87:8001")  # PC server listens on 8001
@@ -45,11 +48,6 @@ VISION_JSON_PATH = os.getenv(
     os.path.join(PROJECT_ROOT, "pc", "vision", "latest_emotion.json"),
 )
 VISION_MAX_AGE_SECONDS = float(os.getenv("VISION_MAX_AGE_SECONDS", "30"))
-
-DEEPFACE_EMOTIONS = {
-    "happy", "sad", "angry", "neutral", "fear", "disgust", "surprise",
-}
-
 
 def _empty_emotion_state() -> dict:
     """Safe fallback used before Vision has produced a fresh result."""
@@ -75,80 +73,15 @@ def load_emotion_state(
     with ``face_detected=False`` so an old camera result cannot trigger the
     LLM indefinitely.
     """
-    fallback = _empty_emotion_state()
-
     try:
-        with open(vision_json_path, "r", encoding="utf-8") as f:
-            payload = json.load(f)
-    except (OSError, json.JSONDecodeError):
-        return fallback
-
-    if isinstance(payload, list):
-        if not payload:
-            return fallback
-        payload = payload[-1]
-    if not isinstance(payload, dict):
-        return fallback
-
-    try:
-        captured_at = float(payload.get("timestamp", 0) or 0)
-    except (TypeError, ValueError):
-        return fallback
-    if not math.isfinite(captured_at):
-        return fallback
-    if (
-        max_age_seconds > 0
-        and captured_at > 0
-        and time.time() - captured_at > max_age_seconds
-    ):
-        return fallback
-
-    dominant = payload.get("dominant_emotion")
-    if dominant is None and isinstance(payload.get("emotion"), str):
-        dominant = payload["emotion"]
-    if not isinstance(dominant, str):
-        return fallback
-    dominant = dominant.strip().lower()
-    if dominant not in DEEPFACE_EMOTIONS:
-        return fallback
-
-    emotions = payload.get("emotions", {})
-    raw_confidence = payload.get("confidence")
-    if raw_confidence is None and isinstance(emotions, dict):
-        raw_confidence = emotions.get(dominant, 0.0)
-    try:
-        confidence = float(raw_confidence or 0.0)
-    except (TypeError, ValueError):
-        confidence = 0.0
-    if not math.isfinite(confidence):
-        confidence = 0.0
-    # DeepFace scores are percentages. Already-normalized input is accepted
-    # too, which makes manual testing easier.
-    if confidence > 1.0:
-        confidence /= 100.0
-    confidence = max(0.0, min(confidence, 1.0))
-
-    face_detected = payload.get("face_detected")
-    if face_detected is None:
-        face_confidence = payload.get("face_confidence")
-        if face_confidence is None:
-            # New writer output contains the flag. Historical DeepFace records
-            # did not, so a valid historical record is treated as a face.
-            face_detected = True
-        else:
-            try:
-                face_detected = float(face_confidence) > 0
-            except (TypeError, ValueError):
-                face_detected = False
-    face_detected = bool(face_detected)
-    if not face_detected:
-        return fallback
-
-    return {
-        "emotion": dominant,
-        "confidence": confidence,
-        "face_detected": True,
-    }
+        snapshot = load_vision_snapshot(
+            vision_json_path, default_source="legacy_pi_camera"
+        )
+        return emotion_state_from_snapshot(
+            snapshot, max_age_seconds=max_age_seconds
+        )
+    except (OSError, VisionSnapshotError):
+        return _empty_emotion_state()
 
 
 def build_sensor_data(vision_json_path: str = VISION_JSON_PATH) -> dict:

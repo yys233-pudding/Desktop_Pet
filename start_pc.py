@@ -53,10 +53,9 @@ def main():
     print("=" * 50)
 
     # ── 1. Start main server (pc/server.py) ──
-    # server.py startup event automatically launches voice_loop in background thread
     print("\n[1/2] Starting main server (pc/server.py)...")
-    print("      → FastAPI server")
-    print("      → Voice chat loop (VAD auto mode)")
+    print("      → FastAPI fusion + LLM endpoints")
+    print("      → Pi microphone remains a separate Pi-side pipeline")
     p_server = subprocess.Popen(
         [sys.executable, "pc/server.py"],
         cwd=project_root,

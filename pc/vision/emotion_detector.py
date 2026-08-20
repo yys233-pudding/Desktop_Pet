@@ -5,9 +5,17 @@ import argparse
 import time
 import numpy as np
 import os
+import sys
 import threading
 import copy
+from collections import deque
 from PIL import Image, ImageDraw, ImageFont
+
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, PROJECT_ROOT)
+
+from comm.vision_state import VisionSnapshotWriter
+from pc.vision.camera_source import PCCameraSource
 
 
 # ========== 字体路径 ==========
@@ -54,10 +62,52 @@ is_running = True            # 控制程序/线程是否继续运行
 frame_lock = threading.Lock() # 线程锁，防止读写冲突
 out_data = []                # 存放用于保存到 JSON 的所有记录
 
-def emotion_worker(interval):
+
+class EmotionSmoother:
+    """Small rolling average to avoid reacting to a single unstable frame."""
+
+    def __init__(self, window_seconds):
+        self.window_seconds = max(0.0, float(window_seconds))
+        self.samples = deque()
+
+    def clear(self):
+        self.samples.clear()
+
+    def add(self, captured_at, emotions):
+        clean_scores = {}
+        for name, score in (emotions or {}).items():
+            try:
+                clean_scores[str(name).lower()] = float(score)
+            except (TypeError, ValueError):
+                continue
+        self.samples.append((captured_at, clean_scores))
+        cutoff = captured_at - self.window_seconds
+        while self.samples and self.samples[0][0] < cutoff:
+            self.samples.popleft()
+
+        totals = {}
+        counts = {}
+        for _, sample in self.samples:
+            for name, score in sample.items():
+                totals[name] = totals.get(name, 0.0) + score
+                counts[name] = counts.get(name, 0) + 1
+        averaged = {
+            name: totals[name] / counts[name]
+            for name in totals
+            if counts[name]
+        }
+        if not averaged:
+            return None, 0.0, {}
+        dominant = max(averaged, key=averaged.get)
+        confidence = max(0.0, min(averaged[dominant] / 100.0, 1.0))
+        return dominant, confidence, averaged
+
+
+def emotion_worker(interval, snapshot_writer, smoother):
     """后台分析线程：专门负责跑 DeepFace 推理"""
     global shared_frame, shared_result, is_running, out_data
-    
+    last_status = None
+
     while is_running:
         start_time = time.time()
         
@@ -69,46 +119,120 @@ def emotion_worker(interval):
                 
         # 2. 如果拿到了画面，开始调用分析
         if current_frame is not None:
-            result = analyze_frame(current_frame)
-            if result is not None:
+            captured_at = time.time()
+            status, result, error_message = analyze_frame(current_frame)
+            if status == "ok" and result is not None:
                 shared_result = result # 更新全局结果，主线程画图时会自动拿到新数据
-                
+
+                dominant, confidence, smoothed_emotions = smoother.add(
+                    captured_at, result.get('emotion', {})
+                )
+                if dominant is None:
+                    status = "detector_error"
+                    error_message = "DeepFace returned no valid emotion scores"
+                    shared_result = None
+                    smoother.clear()
+                else:
+                    snapshot_writer.write(
+                        captured_at=captured_at,
+                        detector_status="ok",
+                        face_detected=True,
+                        dominant_emotion=dominant,
+                        confidence=confidence,
+                        emotions=smoothed_emotions,
+                    )
+
                 # 记录数据用于保存
                 record = {
-                    'timestamp': time.time(),
+                    'timestamp': captured_at,
                     'dominant_emotion': result.get('dominant_emotion'),
                     'emotions': result.get('emotion', {})
                 }
                 out_data.append(record)
 
                 # 终端打印 (可选)
-                top3 = dict(sorted(record['emotions'].items(), key=lambda x: -x[1])[:3])
-                print(f"[{len(out_data):03d}] {record['dominant_emotion']:>8s}  |  {top3}")
-                
+                if dominant is not None:
+                    top3 = dict(sorted(smoothed_emotions.items(), key=lambda x: -x[1])[:3])
+                    print(f"[{len(out_data):03d}] {dominant:>8s}  |  {top3}")
+
+            if status != "ok":
+                shared_result = None
+                smoother.clear()
+                snapshot_writer.write(
+                    captured_at=captured_at,
+                    detector_status=status,
+                    face_detected=False,
+                    error_message=error_message,
+                )
+                if status != last_status:
+                    detail = f": {error_message}" if error_message else ""
+                    print(f"[Vision] status={status}{detail}")
+            last_status = status
+
         # 3. 计算这一轮分析花了多长时间，动态睡眠以保持 interval 间隔
         elapsed = time.time() - start_time
         sleep_time = max(0, interval - elapsed)
         time.sleep(sleep_time)
 
 
+def _looks_like_no_face_error(exc):
+    message = str(exc).lower()
+    return any(phrase in message for phrase in (
+        "face could not be detected",
+        "face cannot be detected",
+        "no face",
+        "face not detected",
+    ))
+
+
+def _has_valid_face(result):
+    """Confirm DeepFace returned a real detector result, not a fallback image."""
+    if not isinstance(result, dict):
+        return False
+    face_confidence = result.get('face_confidence')
+    if face_confidence is not None:
+        try:
+            if float(face_confidence) <= 0:
+                return False
+        except (TypeError, ValueError):
+            return False
+    region = result.get('region') or {}
+    try:
+        return int(region.get('w', 0)) > 0 and int(region.get('h', 0)) > 0
+    except (TypeError, ValueError):
+        return False
+
+
 def analyze_frame(frame):
-    """分析单帧图像，返回情感结果字典，失败返回 None"""
+    """Return ``(status, result, error)`` for one frame.
+
+    ``enforce_detection=True`` prevents DeepFace from classifying the whole
+    image when no face exists. Region and face-confidence checks provide a
+    second guard for backend-specific fallback behavior.
+    """
     try:
         results = DeepFace.analyze(
             img_path=frame,
             actions=['emotion'],
             detector_backend='retinaface',
-            enforce_detection=False,
+            enforce_detection=True,
             silent=True
         )
         if isinstance(results, list) and len(results) > 0:
-            return results[0]
+            result = results[0]
         elif isinstance(results, dict):
-            return results
+            result = results
         else:
-            return None
-    except Exception:
-        return None
+            return "detector_error", None, "DeepFace returned an unexpected result"
+        if not _has_valid_face(result):
+            return "no_face", None, None
+        return "ok", result, None
+    except ValueError as exc:
+        if _looks_like_no_face_error(exc):
+            return "no_face", None, None
+        return "detector_error", None, str(exc)
+    except Exception as exc:
+        return "detector_error", None, str(exc)
 
 
 def draw_results(frame, result):
@@ -187,31 +311,56 @@ def main():
 
     parser = argparse.ArgumentParser(description='Real-time Emotion Detection for Desktop Pet')
     parser.add_argument('--camera', type=int, default=0, help='Camera index (default: 0)')
-    parser.add_argument('--output', type=str, default='detections.json', help='JSON output file')
-    parser.add_argument('--interval', type=float, default=0.5,
-                        help='Analysis interval in seconds (default: 0.5)')
+    parser.add_argument(
+        '--output',
+        type=str,
+        default=os.path.join(os.path.dirname(os.path.abspath(__file__)), 'detections.json'),
+        help='Session-history JSON output file',
+    )
+    parser.add_argument(
+        '--latest-output',
+        type=str,
+        default=os.path.join(os.path.dirname(os.path.abspath(__file__)), 'latest_emotion.json'),
+        help='Single-record live Vision snapshot',
+    )
+    parser.add_argument('--interval', type=float, default=0.75,
+                        help='Analysis interval in seconds (default: 0.75)')
+    parser.add_argument('--observation-window', type=float, default=5.0,
+                        help='Rolling emotion averaging window in seconds (default: 5)')
     args = parser.parse_args()
 
-    # 打开摄像头
-    cap = cv2.VideoCapture(args.camera)
-    if not cap.isOpened():
+    snapshot_writer = VisionSnapshotWriter(
+        args.latest_output,
+        source=PCCameraSource.source_id,
+        observation_window_s=args.observation_window,
+    )
+    camera = PCCameraSource(args.camera)
+    if not camera.open():
+        snapshot_writer.write(
+            detector_status="camera_error",
+            face_detected=False,
+            error_message=f"Cannot open camera {args.camera}",
+        )
+        camera.close()
         print(f"[ERROR] Cannot open camera {args.camera}")
         return
-
-    # 设置分辨率
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
 
     print("=" * 50)
     print("  Desktop Pet - Emotion Detector (Group 15)")
     print("=" * 50)
     print(f"  Camera: {args.camera}")
     print(f"  Analysis interval: {args.interval}s")
+    print(f"  Observation window: {args.observation_window}s")
     print(f"  Output: {args.output}")
+    print(f"  Latest snapshot: {args.latest_output}")
     print("  Press 'q' to quit | 's' to save screenshot")
     print("=" * 50)
 
-    analyzer_thread = threading.Thread(target=emotion_worker, args=(args.interval,))
+    smoother = EmotionSmoother(args.observation_window)
+    analyzer_thread = threading.Thread(
+        target=emotion_worker,
+        args=(args.interval, snapshot_writer, smoother),
+    )
     analyzer_thread.daemon = True # 设置为守护线程，主线程死它就死
     analyzer_thread.start()
 
@@ -221,8 +370,13 @@ def main():
 
     try:
         while True:
-            ret, frame = cap.read()
+            ret, frame = camera.read()
             if not ret:
+                snapshot_writer.write(
+                    detector_status="camera_error",
+                    face_detected=False,
+                    error_message="Failed to read frame",
+                )
                 print("[WARN] Failed to read frame")
                 break
             
@@ -257,7 +411,9 @@ def main():
         print("\n[INFO] Interrupted by user")
         is_running = False
     finally:
-        cap.release()
+        is_running = False
+        analyzer_thread.join(timeout=2)
+        camera.close()
         cv2.destroyAllWindows()
 
         # 保存 JSON
