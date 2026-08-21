@@ -1,0 +1,66 @@
+<!-- @dsCard group="简报" name="开放设计 Brief" subtitle="产品故事 · 内容清单 · 完全自由发挥" width="880" -->
+<meta charset="utf-8">
+<title>桌宠控制台 — 开放设计 Brief</title>
+<style>
+  /* Deliberately un-designed: plain document defaults so nothing here
+     anchors the visual exploration. */
+  .ob { max-width: 760px; margin: 0 auto; padding: 32px 24px;
+    font-family: system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-size: 15px; line-height: 1.8; color: #111; background: #fff; }
+  .ob h1 { font-size: 22px; margin: 0 0 16px; }
+  .ob h2 { font-size: 16px; margin: 28px 0 8px; }
+  .ob p { margin: 8px 0; }
+  .ob ul { margin: 6px 0 6px 22px; padding: 0; }
+  .ob li { margin: 4px 0; }
+  .ob .free { border: 2px solid #111; padding: 14px 18px; margin: 20px 0; }
+  .ob small { color: #555; }
+</style>
+<div class="ob">
+  <h1>桌宠控制台 — 开放设计 Brief</h1>
+
+  <p>我们做了一台桌面宠物机器人：带摄像头（看用户表情）、麦克风（听说话）、轮式底盘（在桌上跑），
+  树莓派驱动硬件，PC 上的 LLM 是它的大脑——它会在你久坐时劝你休息，在你难过时安慰你，
+  在冲向桌沿时急停。这个 <b>Web 控制台</b>是整套系统唯一的图形界面：小组成员日常用它调试联调，
+  课程答辩时把它投在教室大屏上演示。界面语言中文，跑在普通桌面浏览器里。</p>
+
+  <div class="free">
+    <p><b>这是一份开放 brief：请自由发挥。</b></p>
+    <p>风格、配色、布局、信息架构、交互隐喻、出几个方向——全部由你决定。
+    下面的内容清单只说"页面要承载什么"，不规定怎么组织：现在工程侧把它做成了 8 个 Tab，
+    但你完全可以重新想象——它可以像仪表盘、像游戏 HUD、像宠物日记本、像任何你认为对的东西。
+    工程里已有一个凑合能用的临时页面，<b>请当它不存在</b>，它不代表任何期望方向。</p>
+  </div>
+
+  <h2>它要承载的内容（附真实数据样例）</h2>
+  <ul>
+    <li><b>实时状态</b>：情绪（happy / sad / angry / neutral / fear / disgust / surprise，
+      含置信度如 88%、是否检测到人脸）；前台应用与连续使用时长（如 VSCode · 72 分钟，
+      提醒阈值默认 30/60/90 分钟）；今日总时长（如 231 分钟）；机器人安全（桌沿危险 / 障碍物）；
+      Pi / PC / LLM 三个组件的在线状态。</li>
+    <li><b>决策流水</b>：大脑每次决策的记录——时间、触发摘要
+      <small>（如 emotion=happy(0.88) app=VSCode sit=72min）</small>、调用的工具
+      <small>（如 play_voice(sit_60)）</small>、结果文本、耗时（如 1,834ms）；
+      来源分四种：传感器 / 聊天 / 模拟 / 手动；同类提醒短时间内会被"冷却"抑制。</li>
+    <li><b>聊天</b>：和宠物打字聊天，与语音对话共享同一份记忆。</li>
+    <li><b>控制</b>：紧急停止（任何设计里都该一眼找到）；方向遥控与速度；六种表情切换
+      （happy/sad/angry/neutral/tired/warning）；替它说话——12 条预设语音
+      <small>（欢迎回来、久坐提醒 ×3、安慰难过、缓解压力、疲惫关怀、护眼、喝水、熬夜、鼓励、开心问候）</small>
+      或任意自定义文本。</li>
+    <li><b>设置</b>：移动 / 摄像头 / 语音三个隐私开关（服务器端真实生效）；久坐阈值；提醒冷却时长；
+      勿扰时段与"勿扰 1 小时"；宠物人格（温柔陪伴 / 严格教练 / 唠嗑损友）与名字（默认 Pip）；
+      TTS 音色与语速。</li>
+    <li><b>数据</b>：分应用使用时长图；情绪随时间变化；提醒响应率（提醒后 5 分钟内休息或切换应用算响应）；
+      LLM 调用指标（次数 / 延迟 / token）；让 LLM 以宠物口吻写的日报周报；CSV 导出。</li>
+    <li><b>演示工具</b>：模拟状态注入（答辩时免等待直接触发任意场景）；一键演示脚本；
+      LLM 决策状态机的可视化（llm ⇄ tools 循环及实际执行路径）。</li>
+    <li><b>系统</b>：一键健康自检（Pi / LLM / TTS / 环境变量）；服务器日志。</li>
+  </ul>
+
+  <h2>仅有的两个事实</h2>
+  <ul>
+    <li>常见使用场景之一是教室投屏答辩，远距离可读性值得考虑。</li>
+    <li>危险相关操作（紧急停止、桌沿告警）需要保持明确的紧急感。</li>
+  </ul>
+
+  <p><small>出稿交 HTML 即可，数据接线与工程化由 LLM 组负责，不必考虑实现成本。</small></p>
+</div>

@@ -25,18 +25,19 @@ Sensor data (emotion / screen time / edge detection)
 ### System Architecture
 
 ```
-┌─────────────────────────────────────────────────────────┐
-│  PC (this repo)                                         │
-│                                                         │
-│  start_pc.py ──┬── pc/server.py  (FastAPI, port 8001)  │
-│                ├── pc/comm/pc_client.py (screen monitor)│
-│                ├── pc/vision/emotion_detector.py         │
-│                └── pc/vision/vision_adapter.py           │
-│                                                         │
-│  server.py → pc/agent.py (LangGraph) → pc/tools.py    │
-│                                                         │
-│  voice_loop.py  (standalone voice mode, optional)       │
-└──────────────────────┬──────────────────────────────────┘
+┌───────────────────────────────────────────────────────────────────────────────────┐
+│  PC (this repo)                                                                   │
+│                                                                                   │
+│  start_pc.py ──┬── pc/server.py  (FastAPI, port 8001)                             │
+│                │       ├── pc/agent.py (LangGraph)                                │
+│                │       ├── pc/tools.py (MCP tools)                                │
+│                │       └── pc/console.py + static/console.html (web console, /app)│
+│                ├── pc/comm/pc_client.py (screen monitor)                          │
+│                ├── pc/vision/emotion_detector.py (DeepFace camera loop)           │
+│                └── pc/vision/vision_adapter.py (snapshot → /vision/upload)        │
+│                                                                                   │
+│  voice_loop.py  (standalone voice mode, optional)                                 │
+└──────────────────────┬────────────────────────────────────────────────────────────┘
                        │ HTTP (with X-Pet-Secret auth)
                        ▼
 ┌─────────────────────────────────────────────────────────┐
@@ -66,6 +67,9 @@ Sensor data (emotion / screen time / edge detection)
 | [pc/server.py](pc/server.py) | **FastAPI server (port 8001).** The central hub. Receives sensor data from Pi (`POST /pi/upload`) and screen usage from PC (`POST /pc/upload`), fuses them into a unified state, and triggers the LangGraph agent for decisions. Also exposes `POST /voice` for voice chat and `POST /transcribe` for STT (audio → text via Whisper). Loads/saves chat history to `chat_history.json`. |
 | [pc/agent.py](pc/agent.py) | **LangGraph agent definition.** Two agents built as explicit `StateGraph` state machines — an `llm` node ⇄ `tools` node loop with a conditional edge, no `create_react_agent` prebuilt wrapper: (1) `agent` for sensor-driven decisions (state → tool call), (2) `chat_agent` for voice conversations (with memory). Contains the System Prompt that defines decision priorities (emergency stop > long sitting > emotion response > noop). Includes retry + reflection logic: if a tool fails, injects failure context and lets LLM try a different approach. 30s timeout guard. |
 | [pc/tools.py](pc/tools.py) | **MCP tool definitions** using LangGraph `@tool` decorator. Defines all tools the LLM can call: `play_voice` (12 pre-made voice categories), `robot_speak` (custom TTS fallback), `noop`, `set_expression`, `move_forward/backward`, `turn_left/right`, `stop_robot`, `emergency_stop`, `warn_user`, `comfort_user`. Hardware tools POST to Pi's endpoints with auth headers. |
+| [pc/console.py](pc/console.py) | **Web console API router** (`/app/*`): state, decisions, chat, settings, say, control, simulate, health, logs, report, export. |
+| [pc/console_state.py](pc/console_state.py) | **Console state & policy layer:** settings persistence, privacy gates, DND, personas, decision ring buffer, cooldown, effect tracking (D2), emotion/usage history, LLM metrics, log buffer. |
+| [pc/static/console.html](pc/static/console.html) | **Single-file dark dashboard UI.** |
 
 #### 3. Voice — `voice/`
 
@@ -163,6 +167,69 @@ The LLM outputs exactly one tool call per decision:
 | `emergency_stop()` | Emergency halt (edge danger) | Motion team |
 | `warn_user(level)` | Screen time warning (low/medium/high) | LLM team |
 | `comfort_user(emotion)` | Emotional comfort (sad/stressed) | LLM team |
+
+---
+
+### Web Console
+
+A single-page web dashboard for demoing and operating the pet without touching a terminal. Start the PC server with `python start_pc.py` (or standalone via `python -m uvicorn pc.server:app --host 0.0.0.0 --port 8001`), then open `http://<PC_IP>:8001/app` in a browser. It's a single self-contained HTML page — no install, no build step — styled as a dark dashboard suited for projecting on a screen during demos.
+
+#### Authentication
+
+Read-only `GET` endpoints require no auth, so the dashboard can be viewed freely. Every `POST` endpoint requires an `X-Pet-Secret` header. The first time the page performs a POST action, it pops up a "Pair Device" dialog — enter the same secret configured as `PET_SECRET` in `.env` (default `desktop-pet-dev-secret-2026`). The key is cached in the browser's `localStorage` and attached automatically to every POST after that.
+
+#### Tabs
+
+| Tab | Feature |
+|---|---|
+| Overview | Status cards + most recent decision (A1) |
+| Decisions | Timeline of the last 50 decisions, cooldown-suppressed entries shown grayed out (A2) |
+| Chat | Web text chat, sharing memory with voice chat, plus history view / clear / export (B6 / A3) |
+| Control | Emergency stop (B2), directional remote with speed slider (B3), manual expression buttons (B4), speak-for-it with 12 presets (B5) |
+| Settings | Three privacy gates (B1), sitting thresholds + cooldown (C1), Do Not Disturb mode (C2), persona preset + pet name (C3), TTS voice/rate (B8) |
+| Data | Screen usage chart (D1), emotion history curve (A5), reminder response-rate loop (D2), LLM call metrics (F1), LLM daily/weekly report (D3), CSV export (D4) |
+| Demo | Simulated state injection (E1), one-click demo script (E3), state-machine visualization (E2) |
+| System | One-click health check (A6), log viewer (A7) |
+
+#### Endpoint Summary
+
+All endpoints below are served by `pc/console.py` under `/app/*`. See [docs/console_api.md](docs/console_api.md) for the full contract (request/response schemas, gating semantics, decision record format).
+
+| Method | Path | Purpose | Auth |
+|---|---|---|---|
+| GET | `/app` | Serve the dashboard HTML | — |
+| GET | `/app/state` | Status overview: online flags, gates, DND, fusion state (A1) | — |
+| GET | `/app/settings` | Current settings + persona list + DND status | — |
+| POST | `/app/settings` | Patch settings (deep merge); `{"dnd_snooze_min": N}` snoozes DND | Secret |
+| GET | `/app/decisions?limit=50` | Recent decision records, newest first (A2) | — |
+| GET | `/app/chat` | Chat history (shared with voice chat) | — |
+| POST | `/app/chat/clear` | Clear chat history | Secret |
+| POST | `/app/say` | Speak custom text or a preset voice line (B5) | Secret |
+| POST | `/app/control` | Manual move / stop / emergency stop / expression (B2–B4) | Secret |
+| POST | `/app/simulate` | Inject a simulated sensor state to trigger a decision (E1) | Secret |
+| GET | `/app/emotion/history?hours=24` | Emotion history points (A5) | — |
+| GET | `/app/usage` | Screen usage breakdown and timeline (D1) | — |
+| GET | `/app/metrics` | LLM call metrics: latency, tokens, failures (F1) | — |
+| GET | `/app/effect` | Reminder response-rate stats (D2) | — |
+| GET | `/app/logs?limit=200` | Recent server log lines (A7) | — |
+| POST | `/app/health/run` | Run health checks: Pi, LLM, TTS, env vars (A6) | Secret |
+| POST | `/app/report` | Generate an LLM daily/weekly summary report (D3) | Secret |
+| GET | `/app/export/{kind}` | CSV export: `decisions`\|`emotion`\|`usage`\|`chat` (D4) | — |
+| POST | `/voice` | Existing endpoint, reused by the web text chat (B6) | Secret |
+
+#### Data & Privacy
+
+Every console statistic lives only in the local `data/` directory (`settings.json`, `*.jsonl`) — already listed in `.gitignore`, so nothing leaves the machine on its own. CSV exports only happen when a user clicks the export button on the page. When the camera gate is off, emotion data is neither sent to the LLM nor written to disk. While Do Not Disturb is active, only the emergency-stop path stays reachable.
+
+#### The Gates Are Real, Not Cosmetic
+
+The three privacy switches on the Settings tab are enforced server-side, not just hidden in the UI: movement is intercepted inside `pc/tools.py` before any motor tool runs, voice is intercepted on the `/voice`, `/transcribe`, and `/speak` playback paths, and the camera gate strips emotion data at the sensor-fusion layer before it ever reaches the LLM.
+
+#### Known Limitations
+
+- **A4** (live camera preview) is waiting on the Vision team's "latest JPEG frame" endpoint.
+- **B7** (soft movement boundary) and **F2** (native window shell) are planned for a later batch.
+- **C4** (per-app usage categorization policy) is not yet scheduled.
 
 ---
 
@@ -514,18 +581,19 @@ LLM-Pet-Test/
 ### 系统架构
 
 ```
-┌─────────────────────────────────────────────────────────┐
-│  PC 端（本仓库）                                         │
-│                                                         │
-│  start_pc.py ──┬── pc/server.py  （FastAPI，端口 8001）  │
-│                ├── pc/comm/pc_client.py（屏幕监控）      │
-│                ├── pc/vision/emotion_detector.py         │
-│                └── pc/vision/vision_adapter.py           │
-│                                                         │
-│  server.py → pc/agent.py（LangGraph）→ pc/tools.py     │
-│                                                         │
-│  voice_loop.py  （独立语音模式，可选）                    │
-└──────────────────────┬──────────────────────────────────┘
+┌───────────────────────────────────────────────────────────────────────────────────┐
+│  PC 端（本仓库）                                                                  │
+│                                                                                   │
+│  start_pc.py ──┬── pc/server.py  （FastAPI，端口 8001）                           │
+│                │       ├── pc/agent.py（LangGraph）                               │
+│                │       ├── pc/tools.py（MCP 工具）                                │
+│                │       └── pc/console.py + static/console.html（Web 控制台，/app）│
+│                ├── pc/comm/pc_client.py（屏幕监控）                               │
+│                ├── pc/vision/emotion_detector.py（DeepFace 摄像头循环）           │
+│                └── pc/vision/vision_adapter.py（快照 → /vision/upload）           │
+│                                                                                   │
+│  voice_loop.py  （独立语音模式，可选）                                            │
+└──────────────────────┬────────────────────────────────────────────────────────────┘
                        │ HTTP（带 X-Pet-Secret 认证）
                        ▼
 ┌─────────────────────────────────────────────────────────┐
@@ -555,6 +623,9 @@ LLM-Pet-Test/
 | [pc/server.py](pc/server.py) | **FastAPI 服务器（端口 8001）。** 中枢调度。接收 Pi 传感器数据（`POST /pi/upload`）和 PC 屏幕使用数据（`POST /pc/upload`），融合为统一状态后触发 LangGraph Agent 决策。还提供 `POST /voice`（语音聊天）和 `POST /transcribe`（音频转文字）。对话历史持久化到 `chat_history.json`。 |
 | [pc/agent.py](pc/agent.py) | **LangGraph Agent 定义。** 用显式 `StateGraph` 状态机手工搭建两个 Agent（`llm` 节点 ⇄ `tools` 节点循环 + 条件边，不再使用 `create_react_agent` 预制封装）：(1) `agent` 用于传感器驱动决策（状态→工具调用），(2) `chat_agent` 用于语音对话（带记忆）。包含 System Prompt，定义决策优先级（紧急停止 > 久坐提醒 > 情绪响应 > 不动作）。内置反思重试逻辑：工具失败后注入失败信息让 LLM 换策略。30 秒超时保护。 |
 | [pc/tools.py](pc/tools.py) | **MCP 工具定义**，使用 LangGraph `@tool` 装饰器。定义 LLM 可调用的所有工具：`play_voice`（12 种预设语音类别）、`robot_speak`（自定义 TTS 兜底）、`noop`、`set_expression`、`move_forward/backward`、`turn_left/right`、`stop_robot`、`emergency_stop`、`warn_user`、`comfort_user`。硬件工具通过 HTTP POST 发送到 Pi 并携带认证头。 |
+| [pc/console.py](pc/console.py) | **Web 控制台 API 路由**（`/app/*`）：状态、决策、聊天、设置、语音播报、控制、模拟注入、健康自检、日志、报告、导出。 |
+| [pc/console_state.py](pc/console_state.py) | **控制台状态与策略层：** 设置持久化、隐私门控、勿扰模式、人格预设、决策环形缓冲、冷却、效果追踪（D2）、情绪/使用历史、LLM 指标、日志缓冲。 |
+| [pc/static/console.html](pc/static/console.html) | **单文件深色仪表盘 UI。** |
 
 #### 3. 语音模块 — `voice/`
 
@@ -650,6 +721,69 @@ LLM 每次决策输出恰好一个工具调用：
 | `emergency_stop()` | 紧急停止（边缘危险） | Motion 组 |
 | `warn_user(level)` | 屏幕时间警告（low/medium/high） | LLM 组 |
 | `comfort_user(emotion)` | 情绪安抚（sad/stressed） | LLM 组 |
+
+---
+
+### Web 控制台
+
+无需安装任何东西，浏览器打开即可用的深色仪表盘，用于演示和操作桌宠。启动 PC 服务器（`python start_pc.py`，或单独运行 `python -m uvicorn pc.server:app --host 0.0.0.0 --port 8001`），然后浏览器打开 `http://<PC_IP>:8001/app` 即可。单文件页面，无需安装、无需构建，深色仪表盘风格适合投屏演示。
+
+#### 认证方式
+
+`GET` 只读接口全部免密，便于自由查看演示；所有 `POST` 请求都必须携带 `X-Pet-Secret` 请求头。页面首次触发 POST 操作时会弹出"设备配对"对话框，输入与 `.env` 中 `PET_SECRET` 一致的密钥（默认 `desktop-pet-dev-secret-2026`），密钥会存入浏览器 `localStorage`，之后的 POST 请求自动携带。
+
+#### 八个 Tab
+
+| Tab | 功能 |
+|---|---|
+| 总览 | 状态卡片 + 最近一条决策（A1） |
+| 决策流水 | 最近 50 条决策时间线，冷却拦截的记录灰显（A2） |
+| 聊天 | 网页文字聊天，与语音聊天共享记忆，支持历史查看/清空/导出（B6 / A3） |
+| 控制 | 紧急停止（B2）、遥控方向盘 + 速度滑块（B3）、手动表情按钮（B4）、替它说话 + 12 个预设（B5） |
+| 设置 | 隐私三开关（B1）、久坐阈值 + 冷却时间（C1）、勿扰模式（C2）、人格预设 + 宠物名（C3）、TTS 音色/语速（B8） |
+| 数据 | 屏幕使用图表（D1）、情绪历史曲线（A5）、提醒响应率闭环（D2）、LLM 调用指标（F1）、LLM 日报/周报（D3）、CSV 导出（D4） |
+| 演示 | 模拟状态注入（E1）、一键演示脚本（E3）、状态机可视化（E2） |
+| 系统 | 一键健康自检（A6）、日志查看（A7） |
+
+#### 端点简表
+
+以下端点均由 `pc/console.py` 提供，挂载在 `/app/*` 下。完整契约（请求/响应结构、门控语义、决策记录格式）见 [docs/console_api.md](docs/console_api.md)。
+
+| 方法 | 路径 | 用途 | 认证 |
+|---|---|---|---|
+| GET | `/app` | 返回仪表盘 HTML 页面 | 无 |
+| GET | `/app/state` | 状态总览：在线标志、门控、DND、融合状态（A1） | 无 |
+| GET | `/app/settings` | 当前设置 + 人格列表 + DND 状态 | 无 |
+| POST | `/app/settings` | 设置增量补丁（深合并）；`{"dnd_snooze_min": N}` 表示勿扰 N 分钟 | 密钥 |
+| GET | `/app/decisions?limit=50` | 最近决策记录，新的在前（A2） | 无 |
+| GET | `/app/chat` | 聊天历史（与语音聊天共享） | 无 |
+| POST | `/app/chat/clear` | 清空聊天历史 | 密钥 |
+| POST | `/app/say` | 朗读自定义文本或播放预设语音（B5） | 密钥 |
+| POST | `/app/control` | 手动移动/停止/紧急停止/表情（B2–B4） | 密钥 |
+| POST | `/app/simulate` | 注入模拟传感器状态以触发一次决策（E1） | 密钥 |
+| GET | `/app/emotion/history?hours=24` | 情绪历史数据点（A5） | 无 |
+| GET | `/app/usage` | 屏幕使用分布与时间线（D1） | 无 |
+| GET | `/app/metrics` | LLM 调用指标：延迟、token、失败次数（F1） | 无 |
+| GET | `/app/effect` | 提醒响应率统计（D2） | 无 |
+| GET | `/app/logs?limit=200` | 最近服务器日志（A7） | 无 |
+| POST | `/app/health/run` | 一键健康自检：Pi、LLM、TTS、环境变量（A6） | 密钥 |
+| POST | `/app/report` | 生成 LLM 日报/周报总结（D3） | 密钥 |
+| GET | `/app/export/{kind}` | CSV 导出：`decisions`\|`emotion`\|`usage`\|`chat`（D4） | 无 |
+| POST | `/voice` | 既有端点，网页文字聊天复用（B6） | 密钥 |
+
+#### 数据与隐私
+
+所有统计数据仅存本地 `data/` 目录（`settings.json`、`*.jsonl`），已在 `.gitignore` 中排除，不会自动上传到任何地方。CSV 导出必须由用户在页面上手动点击才会触发。关闭摄像头开关后，情绪数据既不会进入 LLM，也不会落盘。勿扰模式生效期间，仅保留紧急停止这一条路径可用。
+
+#### 门控是服务器端真实拦截，不是界面摆设
+
+设置页的三个隐私开关不只是 UI 上的样子——移动指令在 `pc/tools.py` 里被服务器端拦截（工具真正执行前）；语音在 `/voice`、`/transcribe`、`/speak` 播报路径上被拦截；摄像头开关在传感器融合层把情绪数据剥离，根本不会喂给 LLM。
+
+#### 已知边界
+
+- **A4**（相机实时预览）等待 Vision 组提供"最新一帧 JPEG"接口。
+- **B7**（区域软件限位）与 **F2**（原生窗口壳）安排在后续批次。
+- **C4**（应用分类策略）尚未排期。
 
 ---
 

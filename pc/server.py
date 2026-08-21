@@ -44,6 +44,8 @@ from typing import Optional, Literal
 
 from comm.auth import get_secret_headers, verify_secret, SECRET_HEADER
 from comm.vision_state import normalize_vision_snapshot
+from pc import console_state
+from pc.console import router as console_router
 
 load_dotenv()
 
@@ -77,6 +79,7 @@ logger = logging.getLogger(__name__)
 
 # ── FastAPI ─────────────────────────────────────────────────────────────────
 app = FastAPI(title="Desktop Pet LLM Server (LangGraph)", version="3.0.0")
+app.include_router(console_router)   # /app/* web console (see docs/console_api.md)
 
 
 def _env_bool(name: str, default: bool = False) -> bool:
@@ -172,6 +175,7 @@ class PCAppUsage(BaseModel):
     current_app: str
     continuous_time_minutes: float
     today_total_time_minutes: float
+    per_app_today_minutes: Optional[dict[str, float]] = None   # D1, older clients omit it
 
 
 class PiData(BaseModel):
@@ -198,6 +202,8 @@ class PCData(BaseModel):
 
 _pi_state: dict | None = None      # Latest Pi safety/voice + legacy emotion data
 _pc_state: dict | None = None      # Latest PC usage data
+_pi_last_ts: float | None = None   # Last /pi/upload arrival (console A1 online light)
+_pc_last_ts: float | None = None   # Last /pc/upload arrival
 _vision_state: dict | None = None  # Latest device-independent Vision data
 _last_signature: tuple | None = None   # Signature of the last decided state (dedup key)
 _last_decision_at: float | None = None  # Monotonic time of last LLM/dry-run decision
@@ -233,6 +239,18 @@ def _save_chat_history(history: list[dict]) -> None:
             json.dump(history[-40:], f, ensure_ascii=False, indent=2)
     except Exception as e:
         logger.warning("[Server] Failed to save chat history: %s", e)
+
+
+def _on_settings_changed() -> None:
+    """New gates / thresholds must reach the user immediately: forget the last
+    decided state and the decision-interval clock so the next upload triggers
+    a fresh decision."""
+    global _last_signature, _last_decision_at
+    _last_signature = None
+    _last_decision_at = None
+
+
+console_state.on_settings_change(_on_settings_changed)
 
 
 # =====================================
@@ -294,6 +312,14 @@ def _build_fusion_state(now: float | None = None) -> dict | None:
         "sequence": vision.get("sequence", 0),
         "detector_status": vision.get("detector_status", "no_face"),
     }
+
+    # Camera gate (B1): with the camera off, no emotion data reaches the LLM
+    if not console_state.is_camera_enabled():
+        emotion = {
+            "source": "disabled", "face_detected": False, "emotion": "neutral",
+            "confidence": 0, "captured_at": 0.0, "age_ms": None, "stale": True,
+            "sequence": 0, "detector_status": "disabled",
+        }
 
     safety = (_pi_state or {}).get("safe", (_pi_state or {}).get("safety", {}))
     voice_state = (_pi_state or {}).get("voice", {})
@@ -382,6 +408,8 @@ def _play_action_on_pi(action: dict) -> None:
     """Send a voice tool's text to Pi /speak so sensor reminders are actually
     spoken. Sensor path only — the voice-chat path plays replies in
     pi/voice_loop.py, which has its own echo guard."""
+    if not console_state.is_voice_enabled():
+        return
     tool = action.get("tool")
     text = (action.get("result") or "").strip()
     if tool not in _VOICE_TOOLS or not text:
@@ -393,10 +421,18 @@ def _play_action_on_pi(action: dict) -> None:
         tone = action.get("args", {}).get("tone", "friendly")
         if tone not in _VALID_TONES:
             tone = "friendly"
+    payload = {"text": text[:500], "tone": tone}
+    # B8 voice / rate preferences — only sent when set, so an older Pi that
+    # ignores unknown keys keeps working
+    tts = console_state.get_settings().get("tts", {})
+    if tts.get("voice"):
+        payload["voice"] = tts["voice"]
+    if tts.get("rate"):
+        payload["rate"] = tts["rate"]
     try:
         requests.post(
             f"{_PI_BASE}/speak",
-            json={"text": text[:500], "tone": tone},
+            json=payload,
             headers=get_secret_headers(),
             timeout=35,
         )
@@ -423,8 +459,9 @@ def health_check():
 
 
 # ── Core Processing Logic ──────────────────────────────────────────────────
-async def _handle_fusion() -> JSONResponse:
-    """Called when fused state changes to trigger LLM Agent decision."""
+async def _handle_fusion(source: str = "sensor") -> JSONResponse:
+    """Called when fused state changes to trigger LLM Agent decision.
+    source is carried into the console decision log ("sensor" / "simulate")."""
     global _last_signature, _last_decision_at, _latest_state
 
     fusion = _build_fusion_state()
@@ -441,6 +478,13 @@ async def _handle_fusion() -> JSONResponse:
         fusion["emotion"]["stale"],
         fusion["usage"]["stale"],
     )
+
+    # Do Not Disturb (C2): the sensor path stays silent, but the emergency
+    # path is never blocked. Dedup/interval state is deliberately untouched so
+    # the same state can still trigger a decision once DND ends.
+    if console_state.is_dnd_active() and fusion.get("robot", {}).get("edge_danger") is not True:
+        logger.info("[Server] DND active, decision skipped")
+        return JSONResponse(content={"code": 200, "msg": "dnd active, decision skipped"})
 
     # Lock: only one LLM call at a time; requests waiting for lock will have updated data
     async with _agent_lock:
@@ -471,6 +515,8 @@ async def _handle_fusion() -> JSONResponse:
                     "fusion_state": fusion,
                 })
 
+        started = time.monotonic()
+        allowed, suppress_reason = True, ""
         state_str = json.dumps(fusion, ensure_ascii=False, indent=2)
         mode = current_llm_mode()
         decision_reason = "initial state" if _last_signature is None else "fusion changed"
@@ -532,12 +578,23 @@ async def _handle_fusion() -> JSONResponse:
                 logger.error("[Server] Agent execution failed: %s", e, exc_info=True)
                 action = {"tool": "noop", "args": {}, "result": f"error: {e}"}
 
-            # play_voice / robot_speak only return text — actually speak it on
-            # the Pi. Dry-run and preview never reach hardware playback.
-            await asyncio.to_thread(_play_action_on_pi, action)
+            # Same-category reminder cooldown (C1) — sensor/simulate paths
+            # only; chat and manual actions are user-initiated.
+            allowed, suppress_reason = console_state.gate_reminder(action, fusion.get("usage"))
+            if allowed:
+                # play_voice / robot_speak only return text — actually speak it
+                # on the Pi. Dry-run and preview never reach hardware playback.
+                await asyncio.to_thread(_play_action_on_pi, action)
+            else:
+                logger.info("[Server] Reminder suppressed: %s", suppress_reason)
 
         _last_signature = signature
         _last_decision_at = decision_now
+
+        console_state.record_decision(
+            source, fusion, action, (time.monotonic() - started) * 1000,
+            suppressed=not allowed, suppress_reason=suppress_reason,
+        )
     return JSONResponse(content={
         "code": 200,
         "msg": "Decision complete",
@@ -560,6 +617,15 @@ async def upload_vision_data(data: VisionState):
         _vision_state["face_detected"],
         _vision_state["dominant_emotion"],
     )
+
+    # Emotion history is only kept while the camera gate is on (privacy)
+    if console_state.is_camera_enabled():
+        console_state.record_emotion({
+            "emotion": _vision_state.get("dominant_emotion") or "neutral",
+            "confidence": _vision_state.get("confidence") or 0,
+            "face_detected": bool(_vision_state.get("face_detected")),
+        })
+
     return await _handle_fusion()
 
 
@@ -567,12 +633,18 @@ async def upload_vision_data(data: VisionState):
 @app.post("/pi/upload")
 async def upload_pi_data(data: PiData):
     """Receive Pi safety/voice data plus legacy bundled emotion state."""
-    global _pi_state
+    global _pi_state, _pi_last_ts
     _pi_state = data.model_dump()
+    _pi_last_ts = time.time()
 
     logger.info("[Server] Received Pi data: emotion=%s, edge=%s",
                 _pi_state.get("emotion", {}).get("emotion"),
                 _pi_state.get("safety", {}).get("edge_detected"))
+
+    # Legacy bundled emotion: only recorded while the camera gate is on and
+    # no dedicated vision channel is pushing (which records in /vision/upload)
+    if _vision_state is None and console_state.is_camera_enabled():
+        console_state.record_emotion(_pi_state.get("emotion") or {})
 
     return await _handle_fusion()
 
@@ -581,12 +653,24 @@ async def upload_pi_data(data: PiData):
 @app.post("/pc/upload")
 async def upload_pc_data(data: PCData):
     """Receive app usage data pushed at the configured monitor interval."""
-    global _pc_state
+    global _pc_state, _pc_last_ts
     _pc_state = data.model_dump()
+    _pc_last_ts = time.time()
 
     logger.info("[Server] Received PC data: app=%s, continuous=%.1fmin",
                 _pc_state.get("app_usage", {}).get("current_app"),
                 _pc_state.get("app_usage", {}).get("continuous_time_minutes", 0))
+
+    # Console history (D1) + reminder-effect evaluation (D2) both speak the
+    # fusion usage dialect (seconds), not the raw minutes from pc_client
+    app_usage = _pc_state.get("app_usage") or {}
+    usage = {
+        "current_app": app_usage.get("current_app", "unknown"),
+        "continuous_time": (app_usage.get("continuous_time_minutes") or 0) * 60,
+        "today_total": (app_usage.get("today_total_time_minutes") or 0) * 60,
+    }
+    console_state.record_usage(usage, app_usage.get("per_app_today_minutes"))
+    console_state.observe_usage(usage)
 
     return await _handle_fusion()
 
@@ -600,6 +684,10 @@ async def voice_command(request: Request):
 
     Body: {"text": "hello"}
     """
+    if not console_state.is_voice_enabled():
+        return JSONResponse(status_code=403,
+                            content={"code": 403, "msg": "voice disabled by privacy switch"})
+
     try:
         body = await request.json()
         text = body.get("text", "").strip()[:500]  # Truncate to prevent injection
@@ -619,9 +707,11 @@ async def voice_command(request: Request):
         # Same lock as the sensor path: one LLM at a time, so a sensor
         # reminder and a chat reply can't be decided (and spoken) in parallel
         async with _agent_lock:
+            chat_started = time.monotonic()
             action, updated_history = await asyncio.to_thread(
                 run_chat, text, current_history, current_state
             )
+            chat_latency_ms = (time.monotonic() - chat_started) * 1000
 
         with _chat_lock:
             _chat_history[:] = updated_history
@@ -631,6 +721,11 @@ async def voice_command(request: Request):
     except Exception as e:
         logger.error("[Server] Chat execution failed: %s", e, exc_info=True)
         action = {"tool": "noop", "args": {}, "result": f"error: {e}"}
+        chat_latency_ms = None
+
+    # Chat is user-initiated: logged for the console, never cooldown-gated
+    console_state.record_decision("chat", None, action, chat_latency_ms,
+                                  note=f'用户说: "{text[:60]}"')
 
     # Decide which text to play to avoid duplication:
     # - If LLM called a voice tool (play_voice/robot_speak) → only play tool result
@@ -665,6 +760,9 @@ async def transcribe_audio(request: Request):
     Body: {"audio": "<base64-encoded WAV data>", "sample_rate": 16000}
     Returns: {"text": "recognized text"}
     """
+    if not console_state.is_voice_enabled():
+        return JSONResponse(status_code=403,
+                            content={"code": 403, "msg": "voice disabled by privacy switch"})
     import base64
     import tempfile
 
@@ -710,6 +808,7 @@ async def transcribe_audio(request: Request):
 @app.on_event("startup")
 async def _on_startup():
     """Load chat history after FastAPI starts."""
+    console_state.install_log_buffer()   # feeds the console log tab (A7)
     _chat_history[:] = _load_chat_history()
     logger.info("[Server] Chat history loaded (%d messages)", len(_chat_history))
     logger.info(
@@ -740,6 +839,7 @@ if __name__ == "__main__":
     print("              POST /pc/upload    (PC app data)")
     print("              POST /voice        (text chat)")
     print("              POST /transcribe   (audio → text)")
+    print("   Console:   http://0.0.0.0:8001/app")
     print("   Press Ctrl+C to stop")
     print("=" * 55)
     uvicorn.run("pc.server:app", host="0.0.0.0", port=8001, reload=False)

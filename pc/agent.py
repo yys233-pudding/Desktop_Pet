@@ -13,7 +13,8 @@ The agent is a hand-built StateGraph instead of create_react_agent:
 - conditional edge: loops back to "llm" until the model stops calling tools
 
 Public interface is unchanged: run_agent() / run_chat() still return
-{"tool", "args", "result", "speak_text"}, so pc/server.py needs no changes.
+{"tool", "args", "result", "speak_text"} (plus "path", the executed node
+sequence the console draws), so pc/server.py needs no changes.
 
 Migration notes (2026-08-17):
 - Replaced create_react_agent with explicit StateGraph nodes (same ReAct loop)
@@ -31,10 +32,11 @@ import json
 import logging
 import os
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from typing import Annotated, TypedDict
+from typing import Annotated, Callable, TypedDict
 
 from dotenv import load_dotenv
 from langchain_core.messages import (
@@ -48,6 +50,7 @@ from langchain_openai import ChatOpenAI
 from langgraph.graph import StateGraph, START, END
 from langgraph.graph.message import add_messages
 
+from pc import console_state
 from pc.tools import all_tools
 from voice.tts import speak as tts_speak
 
@@ -63,8 +66,9 @@ _LLM_REQUEST_TIMEOUT = max(
 _LLM_MAX_RETRIES = max(0, int(os.getenv("LLM_MAX_RETRIES", "3")))
 
 # ── System Prompt ───────────────────────────────────────────────────────────
-SYSTEM_PROMPT = """
-You are Pip, a caring desktop robot pet.
+SYSTEM_PROMPT_TEMPLATE = """
+You are {{PET_NAME}}, a caring desktop robot pet.
+{{PERSONA_STYLE}}
 Your input is EITHER a system STATE (JSON) OR a user VOICE COMMAND.
 Call EXACTLY ONE tool.
 IMPORTANT: You MUST ONLY respond in Chinese (中文) or English. NEVER use any other language.
@@ -83,15 +87,15 @@ STATE FORMAT (you will receive JSON like this):
 Key fields:
 - emotion.emotion: happy | sad | angry | neutral | fear | disgust | surprise  (DeepFace native classes)
 - robot.edge_danger: true = EMERGENCY, stop immediately
-- usage.continuous_time: seconds of continuous screen use (1800=30min, 3600=60min, 5400=90min)
+- usage.continuous_time: seconds of continuous screen use ({{T_GENTLE_S}}={{T_GENTLE_MIN}}min, {{T_FIRM_S}}={{T_FIRM_MIN}}min, {{T_URGENT_S}}={{T_URGENT_MIN}}min)
 
 ============================================================
 VOICE OUTPUT — two ways (ALWAYS prefer play_voice):
 - play_voice(message): instant, rocky voice WITH emotion. Pick the best matching message:
     welcome        - greet the user
-    sit_30         - sitting 30+ min (continuous_time > 1800), gentle stretch
-    sit_60         - sitting 60+ min (continuous_time > 3600), take a break
-    sit_90         - sitting 90+ min (continuous_time > 5400), URGENT break
+    sit_30         - sitting {{T_GENTLE_MIN}}+ min (continuous_time > {{T_GENTLE_S}}), gentle stretch
+    sit_60         - sitting {{T_FIRM_MIN}}+ min (continuous_time > {{T_FIRM_S}}), take a break
+    sit_90         - sitting {{T_URGENT_MIN}}+ min (continuous_time > {{T_URGENT_S}}), URGENT break
     comfort_sad    - emotion "sad"
     comfort_stress - emotion "fear" or "angry" (calm down, take a deep breath)
     tired          - user looks tired / long late-night screen use
@@ -105,12 +109,12 @@ VOICE OUTPUT — two ways (ALWAYS prefer play_voice):
 ============================================================
 A) IF INPUT IS A SYSTEM STATE — decide by priority (highest first):
 1. robot.edge_danger is true        -> emergency_stop()
-2. usage.continuous_time > 5400      -> play_voice("sit_90")
-3. usage.continuous_time > 3600      -> play_voice("sit_60")
+2. usage.continuous_time > {{T_URGENT_S}}      -> play_voice("sit_90")
+3. usage.continuous_time > {{T_FIRM_S}}      -> play_voice("sit_60")
 4. emotion.emotion == "sad"          -> play_voice("comfort_sad")
 5. emotion.emotion == "fear"         -> play_voice("comfort_stress")
 6. emotion.emotion == "angry"        -> play_voice("comfort_stress")
-7. usage.continuous_time > 1800      -> play_voice("sit_30")
+7. usage.continuous_time > {{T_GENTLE_S}}      -> play_voice("sit_30")
 8. emotion.emotion == "happy"        -> play_voice("happy_hi")
 9. nothing needed (neutral / disgust / surprise usually) -> noop()
 
@@ -149,8 +153,9 @@ DEVELOPMENT PREVIEW OUTPUT REQUIREMENT:
 """.strip()
 
 # ── Chat System Prompt (for voice chat, with memory) ───────────────────────
-CHAT_SYSTEM_PROMPT = """
-You are Pip, a caring desktop robot pet with memory.
+CHAT_SYSTEM_PROMPT_TEMPLATE = """
+You are {{PET_NAME}}, a caring desktop robot pet with memory.
+{{PERSONA_STYLE}}
 
 You can:
 - Have casual conversations (greet, chat, answer questions, tell jokes)
@@ -178,6 +183,37 @@ IMPORTANT OUTPUT RULE:
 
 Available tools are the same as listed below.
 """.strip()
+
+
+# ── Dynamic Prompt Building (C1 thresholds + C3 persona) ────────────────────
+# The templates are full of JSON braces, so tokens are substituted with plain
+# str.replace instead of str.format. Prompts are rebuilt on every LLM call, so
+# console settings changes take effect without a restart.
+
+def _render_prompt(template: str) -> str:
+    """Fill {{TOKEN}} placeholders from the current console settings."""
+    v = console_state.get_prompt_vars()
+    tokens = {
+        "{{PET_NAME}}":     v["pet_name"],
+        "{{PERSONA_STYLE}}": v["persona_style"],
+        "{{T_GENTLE_S}}":   v["t_gentle_s"],
+        "{{T_FIRM_S}}":     v["t_firm_s"],
+        "{{T_URGENT_S}}":   v["t_urgent_s"],
+        "{{T_GENTLE_MIN}}": v["t_gentle_min"],
+        "{{T_FIRM_MIN}}":   v["t_firm_min"],
+        "{{T_URGENT_MIN}}": v["t_urgent_min"],
+    }
+    for token, value in tokens.items():
+        template = template.replace(token, str(value))
+    return template
+
+
+def _sensor_prompt() -> str:
+    return _render_prompt(SYSTEM_PROMPT_TEMPLATE)
+
+
+def _chat_prompt() -> str:
+    return _render_prompt(CHAT_SYSTEM_PROMPT_TEMPLATE)
 
 
 # ── LLM Initialization (MiniMax via OpenAI-compatible interface) ────────────
@@ -213,24 +249,43 @@ _llm_with_tools = llm.bind_tools(all_tools)
 _GRAPH_CONFIG = {"recursion_limit": 10}
 
 
-def _make_llm_node(system_prompt: str):
-    """Build the 'llm' node for a given system prompt."""
+def _make_llm_node(prompt_provider: Callable[[], str], kind: str):
+    """Build the 'llm' node. The prompt is rebuilt per call (settings may have
+    changed) and every invocation is timed for the console metrics (F1)."""
     def llm_node(state: AgentState) -> dict:
-        messages = [SystemMessage(content=system_prompt)] + list(state["messages"])
-        response = _llm_with_tools.invoke(messages)
+        messages = [SystemMessage(content=prompt_provider())] + list(state["messages"])
+        t0 = time.monotonic()
+        try:
+            response = _llm_with_tools.invoke(messages)
+        except Exception as e:
+            console_state.record_llm_call(kind, (time.monotonic() - t0) * 1000, False, None, str(e))
+            raise
+        console_state.record_llm_call(
+            kind, (time.monotonic() - t0) * 1000, True,
+            getattr(response, "usage_metadata", None),
+        )
         return {"messages": [response]}
     return llm_node
 
 
-def _make_direct_llm_node(system_prompt: str):
+def _make_direct_llm_node(prompt_provider: Callable[[], str], kind: str):
     """Build an LLM node with no tools exposed.
 
     This is used for ordinary chat so a provider cannot turn a plain answer
     (for example, the number 102) into an invalid robot_speak tool call.
     """
     def llm_node(state: AgentState) -> dict:
-        messages = [SystemMessage(content=system_prompt)] + list(state["messages"])
-        response = llm.invoke(messages)
+        messages = [SystemMessage(content=prompt_provider())] + list(state["messages"])
+        t0 = time.monotonic()
+        try:
+            response = llm.invoke(messages)
+        except Exception as e:
+            console_state.record_llm_call(kind, (time.monotonic() - t0) * 1000, False, None, str(e))
+            raise
+        console_state.record_llm_call(
+            kind, (time.monotonic() - t0) * 1000, True,
+            getattr(response, "usage_metadata", None),
+        )
         return {"messages": [response]}
     return llm_node
 
@@ -268,10 +323,10 @@ def _route_after_llm(state: AgentState) -> str:
     return END
 
 
-def _build_agent(system_prompt: str):
+def _build_agent(prompt_provider: Callable[[], str], kind: str):
     """Assemble and compile the state machine for one system prompt."""
     graph = StateGraph(AgentState)
-    graph.add_node("llm", _make_llm_node(system_prompt))
+    graph.add_node("llm", _make_llm_node(prompt_provider, kind))
     graph.add_node("tools", _tool_node)
     graph.add_edge(START, "llm")
     graph.add_conditional_edges("llm", _route_after_llm, {"tools": "tools", END: END})
@@ -279,18 +334,18 @@ def _build_agent(system_prompt: str):
     return graph.compile()
 
 
-def _build_direct_agent(system_prompt: str):
+def _build_direct_agent(prompt_provider: Callable[[], str], kind: str):
     """Compile a single-step graph that cannot emit tool calls."""
     graph = StateGraph(AgentState)
-    graph.add_node("llm", _make_direct_llm_node(system_prompt))
+    graph.add_node("llm", _make_direct_llm_node(prompt_provider, kind))
     graph.add_edge(START, "llm")
     graph.add_edge("llm", END)
     return graph.compile()
 
 
-agent = _build_agent(SYSTEM_PROMPT)
-chat_agent = _build_agent(CHAT_SYSTEM_PROMPT)
-direct_chat_agent = _build_direct_agent(CHAT_SYSTEM_PROMPT)
+agent = _build_agent(_sensor_prompt, "sensor")
+chat_agent = _build_agent(_chat_prompt, "chat")
+direct_chat_agent = _build_direct_agent(_chat_prompt, "chat")
 
 # ── Token Management: Chat History Truncator ───────────────────────────────
 # Automatically truncates by token count, keeping recent messages to prevent overflow
@@ -357,8 +412,14 @@ def _extract_action(result: dict) -> dict:
     tool_args = {}
     tool_result = ""
     llm_text = ""  # LLM final text reply (not tool return value)
+    path: list[str] = []          # executed node sequence, for the console (E2)
+    call_names: dict[str, str] = {}   # tool_call_id → tool name
 
     for msg in result.get("messages", []):
+        if isinstance(msg, AIMessage):
+            path.append("llm")
+            for tc in msg.tool_calls or []:
+                call_names[tc.get("id")] = tc.get("name", "tool")
         if isinstance(msg, AIMessage) and msg.tool_calls:
             tc = msg.tool_calls[0]
             tool_name = tc.get("name", "noop")
@@ -367,6 +428,7 @@ def _extract_action(result: dict) -> dict:
         # must not overwrite it, or FAILED: detection breaks)
         if isinstance(msg, ToolMessage):
             tool_result = str(msg.content)
+            path.append(getattr(msg, "name", None) or call_names.get(msg.tool_call_id, "tool"))
         # Capture LLM final text reply (last AIMessage without tool_calls)
         if isinstance(msg, AIMessage) and not msg.tool_calls and msg.content:
             llm_text = str(msg.content)
@@ -380,6 +442,7 @@ def _extract_action(result: dict) -> dict:
         "args":       tool_args,
         "result":     tool_result,
         "speak_text": llm_text,  # What the LLM wants to say to the user
+        "path":       path,
     }
 
 
@@ -532,7 +595,7 @@ def preview_agent_decision(state_str: str) -> dict:
     """
     response = _llm_with_tools.invoke([
         SystemMessage(
-            content=f"{SYSTEM_PROMPT}\n\n{PREVIEW_EXPLANATION_INSTRUCTION}"
+            content=f"{_sensor_prompt()}\n\n{PREVIEW_EXPLANATION_INSTRUCTION}"
         ),
         HumanMessage(content=_sensor_user_message(state_str)),
     ])

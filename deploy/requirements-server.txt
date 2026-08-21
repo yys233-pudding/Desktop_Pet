@@ -1,0 +1,21 @@
+# Server / cloud-preview dependencies — console + LLM brain only.
+# Used by the ECS deployment venv (/opt/desktop_pet). Deliberately excludes
+# the local-hardware stack (openai-whisper/torch, sounddevice, soundfile,
+# numpy): /transcribe is unused server-side and those packages alone add
+# several GB.
+
+fastapi>=0.110.0
+uvicorn>=0.29.0
+
+openai>=1.0.0
+langgraph>=0.2.0
+langchain-openai>=0.1.0
+langchain-core>=0.2.0
+tenacity>=8.2.0
+
+python-dotenv>=1.0.0
+requests>=2.31.0
+
+# TTS fallbacks are imported lazily; kept so /app/health reports them honestly
+edge-tts
+pyttsx3

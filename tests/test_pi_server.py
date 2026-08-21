@@ -1,6 +1,6 @@
 import pytest
 from fastapi.testclient import TestClient
-from pi.server import app
+from pi.server import app, SpeakRequest
 from comm.auth import get_secret_headers
 
 # All POST endpoints require the X-Pet-Secret header (see auth middleware)
@@ -26,6 +26,59 @@ def test_speak():
     response = client.post("/speak", json={"text": "Hello", "tone": "friendly"})
     assert response.status_code == 200
     assert response.json()["status"] == "success"
+
+# ── B8: TTS voice/rate parameters ───────────────────────────────────────────
+# These hit the real /speak endpoint (same as test_speak above), so they follow
+# the same espeak-ng skip strategy rather than mocking the TTS engine.
+
+@pytest.mark.skipif(not _has_espeak(), reason="espeak-ng not installed (only available on Raspberry Pi)")
+def test_speak_with_voice_and_rate():
+    """New optional fields (edge-tts voice name + rate) are accepted."""
+    response = client.post(
+        "/speak",
+        json={"text": "Hello", "tone": "friendly", "voice": "zh-CN-XiaoxiaoNeural", "rate": "+10%"},
+    )
+    assert response.status_code == 200
+    assert response.json()["status"] == "success"
+
+@pytest.mark.skipif(not _has_espeak(), reason="espeak-ng not installed (only available on Raspberry Pi)")
+def test_speak_with_invalid_rate_still_succeeds():
+    """An unparseable rate (e.g. sent by an older/other PC build) must not error out;
+    it is silently dropped instead (see SpeakRequest)."""
+    response = client.post("/speak", json={"text": "Hello", "tone": "normal", "rate": "fast"})
+    assert response.status_code == 200
+    assert response.json()["status"] == "success"
+
+@pytest.mark.skipif(not _has_espeak(), reason="espeak-ng not installed (only available on Raspberry Pi)")
+def test_speak_legacy_request_without_voice_rate():
+    """Old clients sending only {text, tone} (no voice/rate) keep working unchanged."""
+    response = client.post("/speak", json={"text": "Hello", "tone": "normal"})
+    assert response.status_code == 200
+    assert response.json()["status"] == "success"
+
+def test_speak_request_sanitizes_voice_and_rate():
+    """SpeakRequest validation itself, independent of any TTS engine:
+    - valid voice/rate are trimmed and pass through
+    - voice is truncated to 60 chars
+    - a rate that doesn't match ^[+-]\\d{1,3}%$ is silently reset to "" (not rejected)
+    - omitting voice/rate defaults both to "" (backward compatible)
+    """
+    req = SpeakRequest(text="hi", voice="  zh-CN-XiaoxiaoNeural  ", rate=" +10% ")
+    assert req.voice == "zh-CN-XiaoxiaoNeural"
+    assert req.rate == "+10%"
+
+    req_long_voice = SpeakRequest(text="hi", voice="v" * 100)
+    assert req_long_voice.voice == "v" * 60
+
+    req_bad_rate = SpeakRequest(text="hi", rate="fast")
+    assert req_bad_rate.rate == ""
+
+    req_unsigned_rate = SpeakRequest(text="hi", rate="10%")  # missing required sign
+    assert req_unsigned_rate.rate == ""
+
+    req_legacy = SpeakRequest(text="hi", tone="warning")
+    assert req_legacy.voice == ""
+    assert req_legacy.rate == ""
 
 def test_move():
     response = client.post("/move", json={"direction": "forward", "duration": 1.0, "speed": 0.5})

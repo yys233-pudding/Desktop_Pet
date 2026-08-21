@@ -43,7 +43,7 @@ def test_preview_extracts_first_tool_call_without_execution(monkeypatch):
     assert result["result"] == "Preview only; tool was not executed."
     assert result["explanation"] == "我看到用户当前很开心，因此选择播放欢迎语音。"
     assert result["explanation_source"] == "model"
-    assert calls[0][0].content.startswith(agent.SYSTEM_PROMPT)
+    assert calls[0][0].content.startswith(agent._sensor_prompt())
     assert agent.PREVIEW_EXPLANATION_INSTRUCTION in calls[0][0].content
     assert "Current system state:" in calls[0][1].content
 

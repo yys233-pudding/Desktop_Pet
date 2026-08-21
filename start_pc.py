@@ -81,6 +81,7 @@ def main():
 
     print("=" * 50)
     print("  Desktop Pet — PC One-Click Startup")
+    print("  Console: http://localhost:8001/app")
     print("=" * 50)
 
     commands = build_process_commands()

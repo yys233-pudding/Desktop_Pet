@@ -19,6 +19,7 @@ from dotenv import load_dotenv
 from langchain_core.tools import tool
 
 from comm.auth import get_secret_headers
+from pc import console_state
 
 load_dotenv()
 
@@ -96,7 +97,8 @@ def play_voice(message: str) -> str:
         return f"unknown message: {message}"
     # Return reminder text (sensor path needs this for playback)
     # Under voice path, /voice endpoint decides which text to use based on tool type to avoid duplication
-    return _VOICE_TEXT.get(message, message)
+    # sit_30/60/90 wording follows the console thresholds, not the fixed 30/60/90
+    return console_state.sit_voice_text(message) or _VOICE_TEXT.get(message, message)
 
 
 @tool
@@ -169,6 +171,8 @@ def move_forward(duration: float, speed: float) -> str:
     - duration: how long to move, in seconds. Default 2.0.
     - speed: movement speed, 0.0 (slowest) to 1.0 (fastest). Default 0.5.
     """
+    if not console_state.is_move_enabled():
+        return "FAILED: movement disabled by privacy switch"
     duration, speed = _clamp_move(duration, speed)
     ok, msg = _post("/move", {"direction": "forward", "duration": duration, "speed": speed})
     return f"moving forward for {duration}s" if ok else f"FAILED: {msg}"
@@ -186,6 +190,8 @@ def move_backward(duration: float, speed: float) -> str:
     - duration: how long to move, in seconds. Default 2.0.
     - speed: movement speed, 0.0 (slowest) to 1.0 (fastest). Default 0.5.
     """
+    if not console_state.is_move_enabled():
+        return "FAILED: movement disabled by privacy switch"
     duration, speed = _clamp_move(duration, speed)
     ok, msg = _post("/move", {"direction": "backward", "duration": duration, "speed": speed})
     return f"moving backward for {duration}s" if ok else f"FAILED: {msg}"
@@ -203,6 +209,8 @@ def turn_left(duration: float, speed: float) -> str:
     - duration: how long to turn, in seconds. Default 1.0.
     - speed: turn speed, 0.0 (slowest) to 1.0 (fastest). Default 0.5.
     """
+    if not console_state.is_move_enabled():
+        return "FAILED: movement disabled by privacy switch"
     duration, speed = _clamp_move(duration, speed)
     ok, msg = _post("/move", {"direction": "left", "duration": duration, "speed": speed})
     return f"turning left for {duration}s" if ok else f"FAILED: {msg}"
@@ -220,6 +228,8 @@ def turn_right(duration: float, speed: float) -> str:
     - duration: how long to turn, in seconds. Default 1.0.
     - speed: turn speed, 0.0 (slowest) to 1.0 (fastest). Default 0.5.
     """
+    if not console_state.is_move_enabled():
+        return "FAILED: movement disabled by privacy switch"
     duration, speed = _clamp_move(duration, speed)
     ok, msg = _post("/move", {"direction": "right", "duration": duration, "speed": speed})
     return f"turning right for {duration}s" if ok else f"FAILED: {msg}"

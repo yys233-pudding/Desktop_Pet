@@ -182,6 +182,7 @@ class UsageTracker:
         self._current_app: str = "unknown"
         self._current_app_start: float = time.time()
         self._today_total_seconds: float = 0.0
+        self._per_app_seconds: dict[str, float] = {}   # app → seconds today (D1)
         self._today_date: str = datetime.now().strftime("%Y-%m-%d")
         self._last_update: float = time.time()
 
@@ -196,6 +197,7 @@ class UsageTracker:
         today = datetime.now().strftime("%Y-%m-%d")
         if today != self._today_date:
             self._today_total_seconds = 0.0
+            self._per_app_seconds.clear()
             self._today_date = today
 
         # Get current foreground app
@@ -205,6 +207,12 @@ class UsageTracker:
         # Calculate time elapsed since last sample
         elapsed = now - self._last_update
         self._last_update = now
+
+        # Credit the elapsed slice to the app that was actually in front for it,
+        # i.e. before handling a switch (D1 per-app breakdown)
+        self._per_app_seconds[self._current_app] = (
+            self._per_app_seconds.get(self._current_app, 0.0) + elapsed
+        )
 
         # App switch → reset continuous timer
         if app_name != self._current_app:
@@ -221,6 +229,10 @@ class UsageTracker:
             "current_app": app_name,
             "continuous_time_minutes": round(continuous_seconds / 60, 1),
             "today_total_time_minutes": round(self._today_total_seconds / 60, 1),
+            "per_app_today_minutes": {
+                app: round(seconds / 60, 1)
+                for app, seconds in self._per_app_seconds.items()
+            },
         }
 
 

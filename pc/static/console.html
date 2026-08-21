@@ -1,0 +1,3010 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>Pip 的日记 · 桌宠控制台</title>
+<style>
+/* ============================================================
+   桌宠控制台 —— 设计方向「Pip 的日记」（docs/design_kit/chosen-direction-1b.html）
+   深色桌面 + 奶油纸张画布 + 手账体决策日记。
+   单文件、零外部请求（CSS / JS / 图标 / 图表全部内联）。
+   接口契约：docs/console_api.md §3 / §5
+   ============================================================ */
+
+:root{
+  /* 纸与墨 */
+  --desk:#1a1a20;
+  --paper:#f6f1e7;
+  --card:#fffdf8;
+  --rail:#f1eadb;
+  --card-2:#f3ede1;
+  --line:#e4dbc8;
+  --line-2:#d8cfbd;
+  --ink:#2f2a24;
+  --ink-2:#6f6555;
+  --ink-3:#8a7f6d;
+  --ink-4:#a89c88;
+  /* 强调 */
+  --clay:#e07a5f;
+  --clay-deep:#b25a44;
+  --clay-soft:#fdf3ee;
+  --clay-line:#ecc9bb;
+  --green:#7fb069;
+  --green-soft:#e9f3e4;
+  --green-line:#bcd8b2;
+  --green-ink:#4a7a3f;
+  --red:#d64545;
+  --red-shadow:#a83232;
+  --red-soft:#fbeee9;
+  --brown:#a0522d;
+  --gold:#ffd97a;
+  /* 字 */
+  --mono:ui-monospace,Menlo,"SF Mono",SFMono-Regular,Consolas,"Liberation Mono",monospace;
+  --sans:system-ui,-apple-system,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+}
+
+*{box-sizing:border-box}
+html{background:var(--desk)}
+body{
+  margin:0;padding:26px 20px 40px;
+  background:var(--desk);
+  font-family:var(--sans);
+  font-size:14px;line-height:1.6;color:var(--ink);
+  -webkit-font-smoothing:antialiased;
+}
+h1,h2,h3,h4{margin:0;font-weight:800}
+button{font-family:inherit;font-size:inherit;color:inherit}
+input,select,textarea{font-family:inherit;font-size:inherit;color:inherit}
+a{color:var(--clay);text-decoration:none}
+a:hover{text-decoration:underline}
+::-webkit-scrollbar{width:10px;height:10px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:#d8cfbd;border-radius:6px;border:2px solid var(--paper)}
+::-webkit-scrollbar-thumb:hover{background:#c3b8a2}
+
+/* ---------------- 画布 ---------------- */
+/* 注意：这里不能用 overflow:hidden —— 它会把 .head 的 position:sticky
+   约束在这个盒子里，导致滚动时头部（含急停）跟着划走。改为让 head / footer
+   各自承担圆角。 */
+.paper{
+  max-width:1280px;margin:0 auto;
+  background:var(--paper);
+  border-radius:14px;
+  box-shadow:0 24px 64px rgba(0,0,0,.5);
+  min-height:calc(100vh - 66px);
+  display:flex;flex-direction:column;
+}
+.mono{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.num{font-family:var(--mono);font-variant-numeric:tabular-nums}
+
+/* ---------------- 头部（所有页常驻） ---------------- */
+.head{
+  position:sticky;top:0;z-index:30;
+  display:flex;align-items:center;gap:18px;
+  padding:18px 30px;
+  background:var(--paper);
+  border-bottom:2px dashed var(--line-2);
+  border-radius:14px 14px 0 0;
+  flex-wrap:wrap;
+  box-shadow:0 6px 14px -12px rgba(47,42,36,.5);
+}
+.face{
+  width:64px;height:64px;border-radius:50%;flex:none;
+  background:var(--ink);display:flex;align-items:center;justify-content:center;gap:10px;
+  cursor:default;transition:.3s;
+}
+.face .eye{width:10px;height:16px;border-radius:5px;background:var(--gold);transition:.25s;animation:blink 5.5s infinite}
+@keyframes blink{0%,92%,100%{height:16px}95%{height:3px}}
+.face.asleep{background:#3b352c}
+.face.asleep .eye{height:3px;animation:none;background:#b9a274}
+.head-who{flex:1;min-width:220px}
+.head-title{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+.head-title h1{font-size:24px;letter-spacing:.5px}
+.head-meta{font-size:14px;color:var(--ink-3)}
+.head-quote{font-size:14px;color:var(--ink-2);margin-top:2px}
+.head-status{display:flex;flex-direction:column;align-items:flex-end;gap:7px}
+.chips{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.head-estop{display:flex;flex-direction:column;align-items:flex-end;gap:5px}
+#estopHint{font-family:var(--mono);font-size:11px;color:var(--ink-4);max-width:210px;text-align:right}
+
+/* 状态胶囊 */
+.chip{
+  display:inline-flex;align-items:center;gap:6px;
+  border-radius:999px;padding:7px 14px;
+  font-size:13px;font-weight:600;
+  border:1.5px solid var(--line-2);background:var(--card);color:var(--ink-2);
+  white-space:nowrap;cursor:default;
+}
+.chip.ok{background:var(--green-soft);color:var(--green-ink);border-color:var(--green-line)}
+.chip.warn{background:var(--clay-soft);color:var(--brown);border-color:var(--clay-line)}
+.chip.bad{background:var(--red-soft);color:#b4302f;border-color:#e6b3aa}
+.chip.mute{background:var(--card-2);color:var(--ink-3);border-color:var(--line-2)}
+.chip.tap{cursor:pointer;transition:.15s}
+.chip.tap:hover{border-color:var(--clay);color:var(--clay)}
+.chip.tiny{font-size:12px;padding:4px 11px;font-weight:500}
+#chipDnd{display:none}
+#chipDnd.show{display:inline-flex}
+
+/* 急停 */
+.estop{
+  background:var(--red);color:#fff;border:none;border-radius:14px;
+  font-size:16px;font-weight:800;padding:14px 26px;letter-spacing:1px;
+  box-shadow:0 4px 0 var(--red-shadow);cursor:pointer;transition:.08s;white-space:nowrap;
+}
+.estop:hover{background:#e05252}
+.estop:active{transform:translateY(4px);box-shadow:0 0 0 var(--red-shadow)}
+.estop.fired{animation:firedFlash .7s ease}
+@keyframes firedFlash{
+  0%{box-shadow:0 4px 0 var(--red-shadow),0 0 0 0 rgba(214,69,69,.55)}
+  60%{box-shadow:0 4px 0 var(--red-shadow),0 0 0 22px rgba(214,69,69,0)}
+  100%{box-shadow:0 4px 0 var(--red-shadow)}
+}
+
+/* 断线提示条 */
+.offline-strip{
+  display:none;padding:8px 30px;text-align:center;font-size:13px;
+  background:var(--red-soft);color:#a83232;border-bottom:2px dashed #e6b3aa;
+}
+body.offline .offline-strip{display:block}
+
+/* ---------------- 页面容器 ---------------- */
+main{flex:1;min-height:0}
+.page{display:none;animation:fadeUp .22s ease}
+.page.active{display:block}
+@keyframes fadeUp{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:none}}
+
+/* ---------------- 底部导航 chips ---------------- */
+.navchips{display:flex;gap:8px;flex-wrap:wrap}
+.navchips button{
+  flex:1;min-width:70px;text-align:center;white-space:nowrap;
+  background:var(--card);border:1.5px solid var(--line);border-radius:12px;
+  padding:10px 6px;font-size:12.5px;color:var(--ink-2);cursor:pointer;transition:.15s;
+}
+.navchips button:hover{border-color:var(--clay-line);color:var(--clay);transform:translateY(-1px)}
+.navchips button.on{background:var(--clay-soft);border-color:var(--clay);color:var(--clay);font-weight:700}
+.navchips button.back{background:var(--card-2);border-style:dashed}
+.navchips.sub{padding:16px 30px 0}
+
+/* ---------------- 日记页 ---------------- */
+.diary{display:grid;grid-template-columns:1.5fr 1fr;min-height:0}
+.feed-col{padding:24px 30px 22px;border-right:2px dashed var(--line-2);display:flex;flex-direction:column;min-width:0}
+.feed-head{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+.feed-head .t{font-size:15px;font-weight:800;color:var(--ink)}
+.feed-head .s{font-size:13px;color:var(--ink-3)}
+.feed-links{margin-left:auto;display:flex;gap:12px;flex-wrap:wrap}
+.feed-links a{font-size:12px;color:var(--ink-3);cursor:pointer}
+.feed-links a:hover{color:var(--clay)}
+.feed-links a.warnlink:hover{color:var(--red)}
+.feed{flex:1;display:flex;flex-direction:column;min-height:280px}
+
+.entry{display:flex;gap:16px;padding:13px 0}
+.entry .when{
+  font-family:var(--mono);font-size:14px;color:var(--ink-3);
+  width:56px;flex:none;padding-top:3px;font-variant-numeric:tabular-nums;
+}
+.bubble{
+  flex:1;min-width:0;background:var(--card);border:1.5px solid var(--line);
+  border-radius:4px 16px 16px 16px;padding:13px 18px;
+}
+.bubble .say{font-size:15px;color:var(--ink);line-height:1.7;word-break:break-word}
+.bubble .foot{
+  font-size:12px;color:var(--ink-3);margin-top:6px;font-family:var(--mono);
+  word-break:break-all;white-space:pre-wrap;line-height:1.55;
+}
+.bubble .tag{
+  display:inline-block;margin-left:8px;vertical-align:1px;
+  border-radius:999px;padding:1px 9px;font-size:11px;font-weight:700;
+  border:1.5px solid var(--clay-line);background:var(--clay-soft);color:var(--clay);
+  font-family:var(--sans);
+}
+.bubble .tag.chat{border-color:#bcd8b2;background:var(--green-soft);color:var(--green-ink)}
+.bubble .tag.manual{border-color:var(--line-2);background:var(--card-2);color:var(--ink-2)}
+.entry.warm .bubble{background:var(--clay-soft);border-color:var(--clay-line)}
+.entry.danger .bubble{background:var(--clay-soft);border-color:var(--red);box-shadow:0 2px 0 rgba(214,69,69,.18)}
+.entry.danger .say{color:#a83232;font-weight:600}
+.entry.quiet{opacity:.45}
+.entry.quiet .say{font-size:13.5px;color:var(--ink-2)}
+.entry.sup{opacity:.5}
+.entry.sup .bubble{background:var(--card-2);border-style:dashed;border-color:var(--line-2)}
+.entry.sup .say{color:var(--ink-2)}
+.entry.pending .bubble{background:var(--card-2);border-style:dashed}
+
+.dots{display:inline-flex;gap:5px;align-items:center;vertical-align:middle;margin-left:6px}
+.dots i{width:6px;height:6px;border-radius:50%;background:var(--ink-4);animation:hop 1.2s infinite}
+.dots i:nth-child(2){animation-delay:.18s}
+.dots i:nth-child(3){animation-delay:.36s}
+@keyframes hop{0%,80%,100%{opacity:.3;transform:translateY(0)}40%{opacity:1;transform:translateY(-3px)}}
+
+.say-row{display:flex;gap:10px;padding-top:14px;margin-top:8px;border-top:2px dashed var(--line-2)}
+.say-row input{
+  flex:1;background:var(--card);border:1.5px solid var(--line-2);border-radius:999px;
+  padding:13px 20px;font-size:14px;outline:none;min-width:0;transition:.15s;
+}
+.say-row input::placeholder{color:var(--ink-4)}
+.say-row input:focus{border-color:var(--clay)}
+.say-row input:disabled{background:var(--card-2);color:var(--ink-3)}
+
+.rail{background:var(--rail);padding:24px 26px;display:flex;flex-direction:column;gap:16px;min-width:0}
+
+/* 久坐环形卡 */
+.card{background:var(--card);border:1.5px solid var(--line);border-radius:16px;padding:18px 20px;min-width:0}
+.card-t{font-size:14px;font-weight:800;color:var(--ink);margin-bottom:12px;display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.card-t .s{font-weight:400;color:var(--ink-3);font-size:12px}
+.card-t .r{margin-left:auto;font-size:12px;font-weight:400;color:var(--ink-3);font-family:var(--mono)}
+.sit-top{display:flex;align-items:center;gap:18px}
+.ring{
+  position:relative;width:84px;height:84px;flex:none;border-radius:50%;
+  background:conic-gradient(var(--clay) 0 0%,var(--line) 0% 100%);
+  display:flex;align-items:center;justify-content:center;transition:.4s;
+}
+.ring-in{
+  width:64px;height:64px;border-radius:50%;background:var(--card);
+  display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1.1;
+}
+.ring-num{font-family:var(--mono);font-size:22px;font-weight:800;color:var(--ink)}
+.ring-unit{font-size:10px;color:var(--ink-3)}
+.sit-txt{font-size:14px;color:var(--ink-2);line-height:1.8;min-width:0}
+.sit-txt b{color:var(--ink)}
+.sit-txt .clay{color:var(--clay)}
+.sit-foot{
+  margin-top:12px;padding-top:10px;border-top:2px dashed var(--line);
+  font-size:12.5px;color:var(--ink-3);display:flex;gap:10px;flex-wrap:wrap;align-items:center;
+}
+
+/* 开关 */
+.gate-row{display:flex;align-items:center;gap:12px;padding:5px 0}
+.gate-row .lab{font-size:14px;color:var(--ink);min-width:0}
+.gate-row.off .lab{color:var(--ink-3)}
+.gate-row .hint{font-size:11.5px;color:var(--ink-4);display:block}
+.toggle{position:relative;width:44px;height:26px;flex:none;display:inline-block}
+.toggle input{position:absolute;opacity:0;width:0;height:0}
+.toggle .track{
+  position:absolute;inset:0;border-radius:13px;background:#cfc4ae;cursor:pointer;transition:.22s;
+}
+.toggle .track:after{
+  content:"";position:absolute;left:3px;top:3px;width:20px;height:20px;border-radius:50%;
+  background:#fff;transition:.22s;box-shadow:0 1px 3px rgba(47,42,36,.28);
+}
+.toggle input:checked + .track{background:var(--green)}
+.toggle input:checked + .track:after{transform:translateX(18px)}
+.toggle input:disabled + .track{opacity:.5;cursor:not-allowed}
+
+/* 替 Pip 说话 */
+.pchips{display:flex;flex-wrap:wrap;gap:8px}
+.pchips button{
+  border:1.5px solid var(--line-2);border-radius:999px;padding:7px 14px;font-size:13px;
+  color:var(--ink-2);background:var(--paper);cursor:pointer;transition:.15s;
+}
+.pchips button:hover{border-color:var(--clay);color:var(--clay);background:var(--clay-soft)}
+.pchips button.more{border-color:var(--clay);color:var(--clay);background:var(--clay-soft)}
+.say-line{display:flex;gap:10px;margin-top:12px;align-items:center}
+.say-line input{
+  flex:1;min-width:0;border:none;border-bottom:1.5px solid var(--line-2);background:transparent;
+  padding:6px 2px;font-size:13px;outline:none;
+}
+.say-line input::placeholder{color:var(--ink-4)}
+.say-line input:focus{border-bottom-color:var(--clay)}
+.say-line button{
+  border:none;background:transparent;color:var(--clay);font-size:13px;font-weight:700;cursor:pointer;
+  white-space:nowrap;
+}
+.say-line select{
+  border:1.5px solid var(--line-2);border-radius:999px;background:var(--paper);
+  padding:4px 8px;font-size:12px;color:var(--ink-2);cursor:pointer;outline:none;
+}
+
+/* ---------------- 子页 ---------------- */
+.sheet{padding:18px 30px 26px;display:flex;flex-direction:column;gap:16px}
+.grid{display:grid;gap:16px}
+.g2{grid-template-columns:1fr 1fr}
+.g3{grid-template-columns:repeat(3,1fr)}
+.g21{grid-template-columns:2fr 1fr}
+.g12{grid-template-columns:1fr 2fr}
+@media(max-width:1080px){
+  .diary{grid-template-columns:1fr}
+  .feed-col{border-right:none;border-bottom:2px dashed var(--line-2)}
+  .g2,.g3,.g21,.g12{grid-template-columns:1fr}
+  .head{gap:12px}
+}
+
+.kv{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:7px 0;font-size:13.5px}
+.kv + .kv{border-top:2px dashed var(--line)}
+.kv .k{color:var(--ink-2)}
+.kv .v{font-family:var(--mono);color:var(--ink);font-variant-numeric:tabular-nums}
+.dash{height:0;border-top:2px dashed var(--line);margin:13px 0}
+.big{font-family:var(--mono);font-size:34px;font-weight:800;color:var(--ink);line-height:1.15;font-variant-numeric:tabular-nums}
+.big.sm{font-size:24px}
+.big.lg{font-size:44px}
+.unit{font-size:14px;color:var(--ink-3);margin-left:4px;font-family:var(--sans);font-weight:500}
+.note{font-size:12px;color:var(--ink-3);margin-top:5px}
+.hint{font-size:12px;color:var(--ink-4)}
+.ok-ink{color:var(--green-ink)}.red-ink{color:var(--red)}.brown-ink{color:var(--brown)}.clay-ink{color:var(--clay)}
+.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.col{display:flex;flex-direction:column;gap:10px}
+.spacer{margin-left:auto}
+
+.blank{
+  padding:26px 14px;text-align:center;color:var(--ink-4);font-size:13px;
+  border:2px dashed var(--line);border-radius:12px;background:var(--paper);
+}
+.blank .ic{font-size:26px;display:block;margin-bottom:7px;opacity:.7}
+
+/* 按钮 */
+.btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:7px;
+  padding:9px 16px;border-radius:10px;cursor:pointer;white-space:nowrap;
+  background:var(--card);border:1.5px solid var(--line-2);color:var(--ink);
+  font-size:13px;font-weight:600;transition:.14s;
+}
+.btn:hover:not(:disabled){border-color:var(--clay);color:var(--clay);transform:translateY(-1px)}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.btn.clay{background:var(--clay);border-color:var(--clay);color:#fff;box-shadow:0 3px 0 var(--clay-deep)}
+.btn.clay:hover:not(:disabled){background:#e88a71;color:#fff;transform:translateY(-1px)}
+.btn.clay:active:not(:disabled){transform:translateY(3px);box-shadow:0 0 0 var(--clay-deep)}
+.btn.green{background:var(--green-soft);border-color:var(--green-line);color:var(--green-ink)}
+.btn.green:hover:not(:disabled){border-color:var(--green);color:var(--green-ink)}
+.btn.red{background:var(--red);border-color:var(--red);color:#fff;box-shadow:0 3px 0 var(--red-shadow)}
+.btn.red:hover:not(:disabled){background:#e05252;color:#fff}
+.btn.red:active:not(:disabled){transform:translateY(3px);box-shadow:0 0 0 var(--red-shadow)}
+.btn.sm{padding:5px 12px;font-size:12px;border-radius:8px}
+.btn.block{width:100%}
+.btn.on{border-color:var(--clay);color:var(--clay);background:var(--clay-soft)}
+
+/* 表单控件 */
+input[type=text],input[type=number],input[type=time],select,textarea{
+  background:var(--card);border:1.5px solid var(--line-2);border-radius:10px;
+  padding:8px 12px;outline:none;transition:.15s;min-width:0;color:var(--ink);
+}
+input[type=text]:focus,input[type=number]:focus,input[type=time]:focus,select:focus,textarea:focus{
+  border-color:var(--clay);box-shadow:0 0 0 3px rgba(224,122,95,.14);
+}
+input::placeholder,textarea::placeholder{color:var(--ink-4)}
+textarea{resize:vertical;line-height:1.6}
+select{cursor:pointer}
+input[type=number]{font-family:var(--mono)}
+.field{display:flex;flex-direction:column;gap:6px}
+.field label{font-size:12px;color:var(--ink-2)}
+
+input[type=range]{
+  -webkit-appearance:none;appearance:none;width:100%;height:6px;border-radius:4px;
+  background:var(--line);outline:none;cursor:pointer;
+}
+input[type=range]::-webkit-slider-thumb{
+  -webkit-appearance:none;width:18px;height:18px;border-radius:50%;
+  background:var(--clay);border:3px solid var(--card);cursor:pointer;
+  box-shadow:0 0 0 1.5px var(--clay);
+}
+input[type=range]::-moz-range-thumb{
+  width:14px;height:14px;border-radius:50%;background:var(--clay);
+  border:3px solid var(--card);cursor:pointer;
+}
+input[type=range]:disabled{opacity:.4}
+.slider{display:flex;flex-direction:column;gap:7px;padding:8px 0}
+.slider .lab{display:flex;align-items:center;justify-content:space-between;font-size:13.5px;color:var(--ink-2)}
+.slider .lab .val{font-family:var(--mono);color:var(--clay);font-weight:700}
+
+.paper-code{
+  font-family:var(--mono);font-size:12px;background:var(--paper);
+  border:1.5px solid var(--line);border-radius:8px;padding:3px 8px;color:var(--brown);
+  word-break:break-all;
+}
+.paper-code.block{display:block;padding:11px 13px;white-space:pre-wrap;line-height:1.6;color:var(--ink)}
+
+/* 方向盘 / 表情 */
+.dpad{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;max-width:300px;margin:0 auto}
+.dpad button{
+  aspect-ratio:1;display:grid;place-items:center;font-size:26px;
+  border-radius:14px;background:var(--paper);border:1.5px solid var(--line-2);
+  cursor:pointer;transition:.13s;color:var(--ink);
+}
+.dpad button:hover{border-color:var(--clay);color:var(--clay);background:var(--clay-soft);transform:translateY(-2px)}
+.dpad button:active{transform:scale(.94)}
+.dpad button.stop{background:var(--red-soft);border-color:#e6b3aa;color:#b4302f;font-size:22px}
+.dpad button.stop:hover{background:#f6ddd6;border-color:var(--red);color:var(--red)}
+.dpad .void{visibility:hidden}
+
+.emo-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(100px,1fr));gap:10px}
+.emo-grid button{
+  display:flex;flex-direction:column;align-items:center;gap:5px;padding:12px 6px;
+  border-radius:14px;background:var(--paper);border:1.5px solid var(--line-2);
+  cursor:pointer;transition:.13s;font-size:12.5px;color:var(--ink-2);
+}
+.emo-grid button .e{font-size:27px;line-height:1}
+.emo-grid button:hover{border-color:var(--clay);color:var(--clay);background:var(--clay-soft);transform:translateY(-2px)}
+
+/* 人格卡 */
+.persona-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+.persona{
+  padding:15px 12px;border-radius:14px;cursor:pointer;text-align:center;
+  background:var(--paper);border:1.5px solid var(--line-2);transition:.16s;
+}
+.persona .pe{font-size:29px;line-height:1.2}
+.persona b{display:block;margin:5px 0 3px;font-size:14px}
+.persona span{font-size:11.5px;color:var(--ink-3);display:block;line-height:1.5}
+.persona:hover{border-color:var(--clay-line);transform:translateY(-2px)}
+.persona.sel{background:var(--clay-soft);border-color:var(--clay);box-shadow:0 3px 0 rgba(224,122,95,.25)}
+.persona.sel b{color:var(--clay)}
+
+/* 图表 */
+.chart{width:100%;display:block;overflow:visible}
+.chart text{font-family:var(--mono);fill:var(--ink-3)}
+.gridline{stroke:var(--line);stroke-width:1.2;stroke-dasharray:3 4}
+.axisline{stroke:var(--line-2);stroke-width:1.2}
+.hours-sel{display:flex;gap:6px;margin-left:auto}
+.hours-sel button{
+  padding:3px 11px;font-size:12px;border-radius:999px;cursor:pointer;
+  background:var(--paper);border:1.5px solid var(--line-2);color:var(--ink-2);
+}
+.hours-sel button.on{border-color:var(--clay);color:var(--clay);background:var(--clay-soft);font-weight:700}
+
+.ring-wrap{display:flex;align-items:center;gap:18px}
+.ring.lg{width:104px;height:104px}
+.ring.lg .ring-in{width:78px;height:78px}
+.evt-list{max-height:200px;overflow-y:auto;font-size:12.5px}
+.evt{display:flex;align-items:center;gap:10px;padding:6px 0}
+.evt + .evt{border-top:2px dashed var(--line)}
+.evt .t{font-family:var(--mono);color:var(--ink-4);font-size:11.5px}
+.evt .k{font-family:var(--mono);color:var(--brown)}
+.evt .r{margin-left:auto;font-size:12px}
+
+/* 演示步骤 */
+.steps{display:flex;flex-direction:column;gap:9px;margin-top:12px}
+.step{
+  display:flex;align-items:center;gap:12px;padding:11px 14px;border-radius:12px;
+  background:var(--paper);border:1.5px solid var(--line-2);transition:.2s;font-size:13.5px;
+}
+.step .n{
+  width:24px;height:24px;flex:none;border-radius:50%;display:grid;place-items:center;
+  font-family:var(--mono);font-size:12px;background:var(--line);color:var(--ink-2);
+}
+.step .st{margin-left:auto;font-size:12px;color:var(--ink-4);font-family:var(--mono)}
+.step.run{border-color:var(--clay);background:var(--clay-soft)}
+.step.run .n{background:var(--clay);color:#fff;font-weight:700}
+.step.done{border-color:var(--green-line);background:var(--green-soft)}
+.step.done .n{background:var(--green);color:#fff;font-weight:700}
+.step.fail{border-color:#e6b3aa;background:var(--red-soft)}
+.step.fail .n{background:var(--red);color:#fff}
+.progress{height:8px;border-radius:5px;background:var(--line);overflow:hidden;margin-top:12px}
+.progress i{display:block;height:100%;width:0%;border-radius:5px;background:var(--clay);transition:width .45s ease}
+
+/* 状态机 */
+.fsm-node rect{transition:.3s}
+.fsm-edge{stroke:var(--ink-3);stroke-width:1.8;fill:none;stroke-dasharray:6 5}
+.fsm-edge.hot{stroke:var(--clay);stroke-width:2.6;stroke-dasharray:none}
+.fsm-edge.flow{stroke-dasharray:9 7;animation:flow 1.05s linear infinite}
+@keyframes flow{to{stroke-dashoffset:-32}}
+.fsm-label{font-family:var(--mono);font-size:11px;fill:var(--ink-3)}
+
+/* 自检 / 日志 */
+.hc{display:flex;align-items:center;gap:12px;padding:12px 14px;border-radius:12px;
+  background:var(--paper);border:1.5px solid var(--line-2)}
+.hc .ico{font-size:18px}
+.hc .nm{font-family:var(--mono);font-weight:700;width:46px;flex:none}
+.hc .de{font-size:12.5px;color:var(--ink-2);flex:1;min-width:0;word-break:break-word}
+.hc .ms{font-family:var(--mono);font-size:11.5px;color:var(--ink-4)}
+.hc.ok{border-color:var(--green-line);background:var(--green-soft)}
+.hc.bad{border-color:#e6b3aa;background:var(--red-soft)}
+
+.logbox{
+  height:min(560px,62vh);overflow-y:auto;background:var(--card);
+  border:1.5px solid var(--line);border-radius:12px;padding:12px 14px;
+  font-family:var(--mono);font-size:12px;line-height:1.65;
+}
+.logline{white-space:pre-wrap;word-break:break-word;color:#4a4237}
+.logline.err{color:var(--red)}
+.logline.warn{color:var(--brown)}
+
+/* 页脚 */
+footer{
+  padding:16px 30px 22px;text-align:center;color:var(--ink-4);font-size:12px;
+  border-top:2px dashed var(--line-2);
+  border-radius:0 0 14px 14px;background:var(--paper);
+}
+footer .sep{margin:0 7px;opacity:.6}
+
+/* Toast / 弹窗（纸片式） */
+#toasts{position:fixed;right:20px;bottom:20px;z-index:200;display:flex;flex-direction:column;gap:10px;max-width:min(390px,82vw)}
+.toast{
+  padding:12px 16px;border-radius:4px 14px 14px 14px;font-size:13px;
+  background:var(--card);border:1.5px solid var(--line-2);color:var(--ink);
+  box-shadow:0 12px 28px rgba(0,0,0,.35);animation:slideIn .25s ease;
+  display:flex;align-items:center;gap:9px;
+}
+.toast.err{background:var(--red-soft);border-color:#e6b3aa;color:#a83232}
+.toast.ok{background:var(--green-soft);border-color:var(--green-line);color:var(--green-ink)}
+.toast.out{animation:slideOut .3s ease forwards}
+@keyframes slideIn{from{opacity:0;transform:translateX(22px) rotate(1.5deg)}to{opacity:1;transform:none}}
+@keyframes slideOut{to{opacity:0;transform:translateX(22px)}}
+
+.modal{
+  position:fixed;inset:0;z-index:250;display:none;align-items:center;justify-content:center;padding:20px;
+  background:rgba(26,26,32,.72);
+}
+.modal.show{display:flex}
+.modal .box{
+  width:min(460px,100%);background:var(--paper);border:1.5px solid var(--line-2);
+  border-radius:16px;padding:24px;box-shadow:0 28px 60px rgba(0,0,0,.55);
+}
+.modal .box.wide{width:min(640px,100%)}
+.modal h3{font-size:17px;margin-bottom:10px}
+.modal p{font-size:12.5px;color:var(--ink-2);margin:0 0 14px;line-height:1.7}
+.modal input[type=text]{width:100%;font-family:var(--mono)}
+.modal .acts{display:flex;gap:10px;justify-content:flex-end;margin-top:18px}
+.chat-history{max-height:52vh;overflow-y:auto;display:flex;flex-direction:column;gap:10px;padding-right:4px}
+.msg{display:flex;gap:9px;max-width:86%}
+.msg.me{align-self:flex-end;flex-direction:row-reverse}
+.msg .av{width:28px;height:28px;flex:none;border-radius:50%;display:grid;place-items:center;
+  font-size:15px;background:var(--card);border:1.5px solid var(--line-2)}
+.msg .txt{
+  padding:9px 13px;font-size:13.5px;line-height:1.65;white-space:pre-wrap;word-break:break-word;
+  background:var(--card);border:1.5px solid var(--line);border-radius:4px 14px 14px 14px;
+}
+.msg.me .txt{background:var(--clay-soft);border-color:var(--clay-line);border-radius:14px 4px 14px 14px}
+
+.spin{display:inline-block;animation:spin .9s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+</style>
+</head>
+<body>
+
+<div class="paper">
+
+  <!-- ===================== 常驻头部 ===================== -->
+  <header class="head">
+    <div class="face" id="petFace" title="桌宠"><span class="eye"></span><span class="eye"></span></div>
+
+    <div class="head-who">
+      <div class="head-title">
+        <h1 id="petTitle">Pip 的日记</h1>
+        <span class="head-meta" id="headMeta">--月--日 · 星期— · 还没看到他</span>
+      </div>
+      <div class="head-quote" id="headQuote">“还没收到 Pi 的消息……可以去演示页注入一个状态。”</div>
+    </div>
+
+    <div class="head-status">
+      <div class="chips">
+        <span class="chip mute" id="chipPi" title="最近一次 /pi/upload 距今 &lt; 15s 视为在线">Pi ● 还没消息</span>
+        <span class="chip mute" id="chipLlm" title="LLM 决策链路状态">大脑 ● 还没说话</span>
+        <span class="chip mute" id="chipEdge" title="桌沿红外检测">桌沿 · 未知</span>
+        <span class="chip warn" id="chipDnd" title="勿扰生效：传感器触发的提醒会被跳过">😴 勿扰中<span class="mono" id="dndLeft"></span></span>
+      </div>
+      <div class="chips">
+        <span class="chip tiny tap" id="chipSecret" title="点击设置访问密钥">🔑 <span id="secretText">未配对</span></span>
+        <span class="chip tiny mute" id="chipPc" title="最近一次 /pc/upload 距今 &lt; 30s 视为在线">💻 PC 采集 --</span>
+      </div>
+    </div>
+
+    <div class="head-estop">
+      <button class="estop" id="estop">✋ 紧急停止</button>
+      <div id="estopHint">不受移动开关限制</div>
+    </div>
+  </header>
+
+  <div class="offline-strip">⚠ 和 PC 服务失联了，正在重试…（下面的数字可能已经过期）</div>
+
+  <!-- 子页导航（日记页隐藏，导航在右栏底部） -->
+  <nav class="navchips sub" id="navSub"></nav>
+
+  <main>
+
+    <!-- ===================== 日记（主页 · A2 + B6 合流） ===================== -->
+    <section class="page" id="page-diary">
+      <div class="diary">
+
+        <div class="feed-col">
+          <div class="feed-head">
+            <span class="t">今天发生了什么</span>
+            <span class="s">决策日记 · 由 <span id="feedPetName">Pip</span> 亲笔 · <span id="feedMeta">0 条</span></span>
+            <span class="feed-links">
+              <a id="linkChatLog" title="查看与桌宠的完整对话历史（A3）">📜 聊天记录</a>
+              <a id="linkExportChat" title="导出聊天 CSV">⬇ 导出聊天</a>
+              <a id="linkExportDec" title="导出决策 CSV">⬇ 导出日记</a>
+              <a id="linkClearChat" class="warnlink" title="清空聊天历史">🗑 清空聊天</a>
+            </span>
+          </div>
+
+          <div class="feed" id="diaryFeed">
+            <div class="blank"><span class="ic">🫧</span>还没有写下的日记 — 去<b>演示</b>页注入一次状态，或者直接和它说句话</div>
+          </div>
+
+          <div class="say-row">
+            <input type="text" id="chatText" placeholder="对 Pip 说点什么…（和语音聊天共享记忆）" autocomplete="off">
+            <button class="btn clay" id="chatSend">说给它听</button>
+          </div>
+        </div>
+
+        <aside class="rail">
+          <!-- 久坐环形卡 -->
+          <div class="card">
+            <div class="sit-top">
+              <div class="ring" id="sitRing">
+                <div class="ring-in"><span class="ring-num" id="sitMin">--</span><span class="ring-unit">分钟</span></div>
+              </div>
+              <div class="sit-txt">
+                <b id="sitLead">还没开始陪他</b><br>
+                <span id="sitApp">应用：--</span><br>
+                <span id="sitTh">提醒点：-- / -- / -- 分钟</span><br>
+                今天一共 <b class="clay" id="sitToday">--</b>
+              </div>
+            </div>
+            <div class="sit-foot" id="sitFoot">
+              <span id="sitMood">😶 还没看到他的脸</span>
+              <span class="mono spacer" id="sitTs">--:--:--</span>
+            </div>
+          </div>
+
+          <!-- 我们的约定（B1 隐私开关） -->
+          <div class="card">
+            <div class="card-t">我们的约定 <span class="s">隐私开关 · 服务器端真实拦截</span></div>
+            <div class="col" style="gap:4px">
+              <div class="gate-row" id="gate-camera_enabled">
+                <label class="toggle"><input type="checkbox" data-gate="camera_enabled"><span class="track"></span></label>
+                <span class="lab">可以看我的脸（摄像头）<span class="hint">关掉后情绪固定平静，不喂给大脑</span></span>
+              </div>
+              <div class="gate-row" id="gate-voice_enabled">
+                <label class="toggle"><input type="checkbox" data-gate="voice_enabled"><span class="track"></span></label>
+                <span class="lab">可以听我说话（语音）<span class="hint">关掉后语音与朗读端点返回 403</span></span>
+              </div>
+              <div class="gate-row" id="gate-move_enabled">
+                <label class="toggle"><input type="checkbox" data-gate="move_enabled"><span class="track"></span></label>
+                <span class="lab">可以在桌上跑（移动）<span class="hint">关掉后移动指令被拦截，急停永远放行</span></span>
+              </div>
+            </div>
+          </div>
+
+          <!-- 替 Pip 说话（B5） -->
+          <div class="card">
+            <div class="card-t">替 <span id="speakPetName">Pip</span> 说话 <span class="s">12 条预设语音</span></div>
+            <div class="pchips" id="presetChips"></div>
+            <div class="say-line">
+              <input type="text" id="sayText" placeholder="或者，打一句让它念出来…" autocomplete="off">
+              <select id="sayTone" title="语气">
+                <option value="normal">普通</option>
+                <option value="friendly" selected>亲切</option>
+                <option value="warning">警告</option>
+              </select>
+              <button id="sayBtn">▶ 说</button>
+            </div>
+          </div>
+
+          <nav class="navchips" id="navDiary"></nav>
+        </aside>
+
+      </div>
+    </section>
+
+    <!-- ===================== 数据 ===================== -->
+    <section class="page" id="page-data">
+      <div class="sheet">
+
+        <div class="grid g21">
+          <div class="card">
+            <div class="card-t">他今天都在用什么 <span class="s">D1 · 分应用时长</span></div>
+            <div id="usageBars"><div class="blank"><span class="ic">📭</span>今天还没有使用记录</div></div>
+          </div>
+          <div class="card">
+            <div class="card-t">今天一共 <span class="s">D1</span></div>
+            <div><span class="big lg" id="dataTodayMin">--</span><span class="unit">分钟</span></div>
+            <div class="note" id="dataTodayH">≈ -- 小时</div>
+            <div class="dash"></div>
+            <div class="kv"><span class="k">应用数</span><span class="v" id="dataAppCount">--</span></div>
+            <div class="kv"><span class="k">采样点</span><span class="v" id="dataSamples">--</span></div>
+            <div class="kv"><span class="k">当前应用</span><span class="v" id="dataCurApp">--</span></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-t">今天的时间线 <span class="s">D1 · 应用切换带</span></div>
+          <div id="usageBand"><div class="blank"><span class="ic">📭</span>暂无时间线采样</div></div>
+        </div>
+
+        <div class="card">
+          <div class="card-t">他的心情起伏 <span class="s">A5</span>
+            <span class="hours-sel" id="emoHours">
+              <button data-h="1">1 小时</button>
+              <button data-h="6">6 小时</button>
+              <button data-h="24" class="on">24 小时</button>
+            </span>
+          </div>
+          <div id="emoChart"><div class="blank"><span class="ic">📭</span>暂无情绪采样</div></div>
+        </div>
+
+        <div class="grid g2">
+          <div class="card">
+            <div class="card-t">我说的话，他听了吗 <span class="s">D2 · 提醒响应率</span></div>
+            <div class="ring-wrap">
+              <div class="ring lg" id="effRing">
+                <div class="ring-in"><span class="ring-num" id="effRingNum">--</span><span class="ring-unit">%</span></div>
+              </div>
+              <div style="flex:1;min-width:0">
+                <div><span class="big" id="effRate">--</span><span class="unit">%</span></div>
+                <div class="note" id="effCount">-- / -- 次提醒被响应</div>
+                <div class="note" id="effWindow">观察窗口 -- 分钟</div>
+              </div>
+            </div>
+            <div class="dash"></div>
+            <div class="evt-list" id="effEvents"><div class="blank">暂无提醒事件</div></div>
+          </div>
+
+          <div class="card">
+            <div class="card-t">大脑的账单 <span class="s">F1 · LLM 指标</span></div>
+            <div class="grid" style="grid-template-columns:repeat(2,1fr);gap:12px">
+              <div><div class="note" style="margin:0">思考次数</div><div class="big sm" id="mCalls">--</div></div>
+              <div><div class="note" style="margin:0">出错次数</div><div class="big sm" id="mFail">--</div></div>
+              <div><div class="note" style="margin:0">平均延迟</div><div class="big sm" id="mLat">--</div></div>
+              <div><div class="note" style="margin:0">累计 token</div><div class="big sm" id="mTok">--</div></div>
+            </div>
+            <div class="note mono" id="mSplit">prompt -- / completion --</div>
+            <div class="dash"></div>
+            <div class="row">
+              <label class="hint">单价</label>
+              <input type="number" id="tokenPrice" value="8" min="0" step="0.5" style="width:92px">
+              <span class="hint">元 / 1M token</span>
+              <span class="spacer"><span class="hint">估算 </span><span class="big sm clay-ink" id="mCost">--</span><span class="unit">元</span></span>
+            </div>
+            <div class="note" id="mErr"></div>
+          </div>
+        </div>
+
+        <div class="grid g2">
+          <div class="card">
+            <div class="card-t">写给他的小结 <span class="s">D3 · 日报 / 周报</span></div>
+            <div class="row">
+              <button class="btn clay" id="repToday">📅 今天的小结</button>
+              <button class="btn" id="repWeek">🗓 这周的报告</button>
+              <button class="btn green spacer" id="repSay" style="display:none">🔊 念给他听</button>
+            </div>
+            <div class="dash"></div>
+            <div id="repBox"><div class="blank"><span class="ic">📄</span>点上面的按钮，让它用现在的人格口吻写一份</div></div>
+          </div>
+
+          <div class="card">
+            <div class="card-t">带走这些记录 <span class="s">D4 · 手动导出</span></div>
+            <div class="grid" style="grid-template-columns:repeat(2,1fr);gap:10px">
+              <button class="btn" data-export="decisions">🧠 决策记录 CSV</button>
+              <button class="btn" data-export="emotion">💗 情绪历史 CSV</button>
+              <button class="btn" data-export="usage">🖥 使用记录 CSV</button>
+              <button class="btn" data-export="chat">💬 聊天记录 CSV</button>
+            </div>
+            <div class="note">导出为 UTF-8 BOM 的 CSV，Excel 直接能开；文件只来自本机 data/ 目录。</div>
+          </div>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- ===================== 遥控 ===================== -->
+    <section class="page" id="page-remote">
+      <div class="sheet">
+        <div class="grid g12">
+          <div class="card">
+            <div class="card-t">带它走两步 <span class="s">B3 · 方向遥控</span></div>
+            <div class="dpad">
+              <span class="void"></span>
+              <button data-move="forward" title="前进">↑</button>
+              <span class="void"></span>
+              <button data-move="left" title="左转">←</button>
+              <button data-move="stop" class="stop" title="停下">⏹</button>
+              <button data-move="right" title="右转">→</button>
+              <span class="void"></span>
+              <button data-move="backward" title="后退">↓</button>
+              <span class="void"></span>
+            </div>
+            <div class="dash"></div>
+            <div class="slider">
+              <div class="lab"><span>速度 speed</span><span class="val" id="spdVal">0.50</span></div>
+              <input type="range" id="spd" min="0" max="1" step="0.05" value="0.5">
+            </div>
+            <div class="row">
+              <label class="hint">时长 duration</label>
+              <input type="number" id="dur" value="2" min="0.2" max="10" step="0.2" style="width:86px">
+              <span class="hint">秒</span>
+            </div>
+            <div class="note">移动受「可以在桌上跑」开关限制；停止与急停永远放行。</div>
+          </div>
+
+          <div class="card">
+            <div class="card-t">换一张脸 <span class="s">B4 · 表情控制</span></div>
+            <div class="emo-grid" id="emoGrid"></div>
+            <div class="note">切换树莓派屏幕上的表情图片，不受移动开关限制。</div>
+            <div class="dash"></div>
+            <div class="card-t">说点什么 <span class="s">B5 · 也在日记页右栏</span></div>
+            <div class="row">
+              <input type="text" id="sayText2" placeholder="输入让桌宠念出来的句子…" style="flex:1;min-width:180px">
+              <select id="sayTone2">
+                <option value="normal">普通</option>
+                <option value="friendly" selected>亲切</option>
+                <option value="warning">警告</option>
+              </select>
+              <button class="btn clay" id="sayBtn2">🔊 朗读</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== 设置 ===================== -->
+    <section class="page" id="page-settings">
+      <div class="sheet">
+        <div class="grid g2">
+          <div class="card">
+            <div class="card-t">什么时候该开口 <span class="s">C1 · 久坐阈值与冷却</span></div>
+            <div class="slider">
+              <div class="lab"><span>🌱 轻轻提一句</span><span class="val" id="thGentleVal">-- 分钟</span></div>
+              <input type="range" id="thGentle" min="5" max="240" step="5" value="30">
+            </div>
+            <div class="slider">
+              <div class="lab"><span>💪 认真劝一次</span><span class="val" id="thFirmVal">-- 分钟</span></div>
+              <input type="range" id="thFirm" min="5" max="240" step="5" value="60">
+            </div>
+            <div class="slider">
+              <div class="lab"><span>🚨 必须站起来</span><span class="val" id="thUrgentVal">-- 分钟</span></div>
+              <input type="range" id="thUrgent" min="5" max="240" step="5" value="90">
+            </div>
+            <div class="dash"></div>
+            <div class="slider">
+              <div class="lab"><span>❄️ 说完之后忍住多久</span><span class="val" id="cooldownVal">-- 分钟</span></div>
+              <input type="range" id="cooldown" min="0" max="120" step="1" value="10">
+            </div>
+            <div class="note">三档阈值会自动升序排序、吸附到 5 的倍数（服务端校验）。</div>
+          </div>
+
+          <div class="card">
+            <div class="card-t">安静一会儿 <span class="s">C2 · 勿扰</span></div>
+            <div class="row" style="justify-content:space-between">
+              <span>每天定时安静</span>
+              <label class="toggle"><input type="checkbox" id="dndSched"><span class="track"></span></label>
+            </div>
+            <div class="row" style="margin-top:12px">
+              <input type="time" id="dndStart" value="23:00" style="flex:1">
+              <span class="hint">→</span>
+              <input type="time" id="dndEnd" value="07:00" style="flex:1">
+            </div>
+            <div class="note">窗口可以跨午夜。勿扰期间传感器提醒会被跳过，桌沿危险仍然放行。</div>
+            <div class="dash"></div>
+            <div class="row">
+              <button class="btn" id="dndSnooze">😴 安静 1 小时</button>
+              <button class="btn red" id="dndCancel" style="display:none">现在就醒</button>
+            </div>
+            <div class="note" id="dndStatus">现在没有勿扰</div>
+          </div>
+        </div>
+
+        <div class="grid g2">
+          <div class="card">
+            <div class="card-t">它是谁 <span class="s">C3 · 名字与人格</span></div>
+            <div class="field" style="margin-bottom:14px">
+              <label>名字（≤20 字符，失焦保存）</label>
+              <input type="text" id="petNameInput" maxlength="20" placeholder="Pip">
+            </div>
+            <div class="persona-grid" id="personaGrid"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-t">它的嗓子 <span class="s">B8 · 音色与语速</span></div>
+            <div class="grid g2" style="gap:12px">
+              <div class="field">
+                <label>音色 voice（留空用默认）</label>
+                <input type="text" id="ttsVoice" placeholder="zh-CN-XiaoxiaoNeural">
+              </div>
+              <div class="field">
+                <label>语速 rate</label>
+                <select id="ttsRate">
+                  <option value="-20%">慢 -20%</option>
+                  <option value="-10%">稍慢 -10%</option>
+                  <option value="" selected>默认</option>
+                  <option value="+10%">稍快 +10%</option>
+                  <option value="+20%">快 +20%</option>
+                </select>
+              </div>
+            </div>
+            <div class="note">音色写 edge-tts 的名字；语速格式形如 <span class="paper-code">+10%</span>。</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== 演示 ===================== -->
+    <section class="page" id="page-demo">
+      <div class="sheet">
+        <div class="grid g2">
+          <div class="card">
+            <div class="card-t">假装发生了一件事 <span class="s">E1 · 模拟注入</span></div>
+            <div class="grid g2" style="gap:12px">
+              <div class="field">
+                <label>情绪 emotion</label>
+                <select id="simEmotion"></select>
+              </div>
+              <div class="field">
+                <label>当前应用 current_app</label>
+                <input type="text" id="simApp" value="VSCode" placeholder="VSCode">
+              </div>
+            </div>
+            <div class="slider">
+              <div class="lab"><span>置信度 confidence</span><span class="val" id="simConfVal">0.90</span></div>
+              <input type="range" id="simConf" min="0" max="1" step="0.01" value="0.9">
+            </div>
+            <div class="slider">
+              <div class="lab"><span>连续使用 continuous_minutes</span><span class="val" id="simContVal">65 分钟</span></div>
+              <input type="range" id="simCont" min="0" max="180" step="1" value="65">
+            </div>
+            <div class="row">
+              <label class="hint">今日总计 today_minutes</label>
+              <input type="number" id="simToday" value="240" min="0" max="1440" step="10" style="width:96px">
+              <span class="hint">分钟</span>
+            </div>
+            <div class="dash"></div>
+            <div class="grid g3" style="gap:10px">
+              <div class="row" style="justify-content:space-between">
+                <span style="font-size:12.5px">👤 人脸</span>
+                <label class="toggle" style="transform:scale(.82)"><input type="checkbox" id="simFace" checked><span class="track"></span></label>
+              </div>
+              <div class="row" style="justify-content:space-between">
+                <span style="font-size:12.5px">🧗 桌沿危险</span>
+                <label class="toggle" style="transform:scale(.82)"><input type="checkbox" id="simEdge"><span class="track"></span></label>
+              </div>
+              <div class="row" style="justify-content:space-between">
+                <span style="font-size:12.5px">🧱 障碍物</span>
+                <label class="toggle" style="transform:scale(.82)"><input type="checkbox" id="simObs"><span class="track"></span></label>
+              </div>
+            </div>
+            <div class="dash"></div>
+            <button class="btn clay block" id="simRun">⚡ 注入并触发决策</button>
+            <div class="row" style="margin-top:12px;gap:8px">
+              <button class="btn sm" data-scene="sad">😢 难过</button>
+              <button class="btn sm" data-scene="sit">⏰ 久坐 95 分钟</button>
+              <button class="btn sm" data-scene="edge">⚠️ 桌沿危险</button>
+              <button class="btn sm" data-scene="happy">😊 开心</button>
+            </div>
+            <div class="dash"></div>
+            <div id="simResult"><div class="blank">注入之后，这里会写下它选了哪个工具</div></div>
+          </div>
+
+          <div class="card">
+            <div class="card-t">一口气演一遍 <span class="s">E3 · 一键演示</span>
+              <span class="r" id="demoStatus">待机</span>
+            </div>
+            <div class="row">
+              <button class="btn clay" id="demoRun">▶ 开始演示</button>
+              <button class="btn red" id="demoStop" disabled>■ 中断</button>
+            </div>
+            <div class="progress"><i id="demoBar"></i></div>
+            <div class="steps" id="demoSteps"></div>
+            <div class="note">每步等上一步返回后再停 2 秒，方便投屏讲解。</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-t">它是怎么想的 <span class="s">E2 · LangGraph 执行路径</span>
+            <span class="r" id="fsmMeta">暂无决策</span>
+          </div>
+          <div id="fsmChart"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== 系统 ===================== -->
+    <section class="page" id="page-system">
+      <div class="sheet">
+        <div class="grid g2">
+          <div class="card">
+            <div class="card-t">此刻 <span class="s">A1 · 传感与连线</span>
+              <span class="r" id="sysTs">--:--:--</span>
+            </div>
+            <div class="kv"><span class="k">🍓 Pi 树莓派</span><span class="v" id="sysPi">--</span></div>
+            <div class="kv"><span class="k">💻 PC 采集端</span><span class="v" id="sysPc">--</span></div>
+            <div class="kv"><span class="k">🧠 LLM 决策</span><span class="v" id="sysLlm">--</span></div>
+            <div class="kv"><span class="k">🧗 桌沿 edge</span><span class="v" id="sysEdge">--</span></div>
+            <div class="kv"><span class="k">🧱 障碍 obstacle</span><span class="v" id="sysObs">--</span></div>
+            <div class="kv"><span class="k">📏 安全距离</span><span class="v" id="sysDist">--</span></div>
+            <div class="dash"></div>
+            <div class="kv"><span class="k">📷 摄像头</span><span class="v" id="sysCam">--</span></div>
+            <div class="kv"><span class="k">🔊 语音</span><span class="v" id="sysVoice">--</span></div>
+            <div class="kv"><span class="k">🦿 移动</span><span class="v" id="sysMove">--</span></div>
+            <div class="kv"><span class="k">😴 勿扰</span><span class="v" id="sysDnd">--</span></div>
+          </div>
+
+          <div class="card">
+            <div class="card-t">量个体温 <span class="s">A6 · 一键自检</span>
+              <button class="btn clay sm spacer" id="healthRun">▶ 运行自检</button>
+            </div>
+            <div id="healthBox"><div class="blank"><span class="ic">🩺</span>点一下，依次检查 Pi 连通性 / LLM / TTS / 环境变量</div></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-t">碎碎念（运行日志） <span class="s">A7</span>
+            <span class="r" id="logMeta">--</span>
+            <button class="btn sm" id="logPause" style="margin-left:10px">⏸ 暂停</button>
+            <button class="btn sm" id="logBottom">⤓ 到底部</button>
+          </div>
+          <div class="logbox" id="logBox"><div class="blank">加载中…</div></div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <footer>
+    🔒 所有数据只存在本机 <span class="paper-code">data/</span> 目录
+    <span class="sep">·</span> 导出需要你亲手点
+    <span class="sep">·</span> Group 15
+  </footer>
+</div>
+
+<div id="toasts"></div>
+
+<!-- 密钥弹窗 -->
+<div class="modal" id="secretModal">
+  <div class="box">
+    <h3>🔑 我们还没对上暗号</h3>
+    <p>写操作需要 <span class="paper-code">X-Pet-Secret</span>，取值与 <span class="paper-code">.env</span> 里的
+       <span class="paper-code">PET_SECRET</span> 一致；默认值是
+       <span class="paper-code">desktop-pet-dev-secret-2026</span>。密钥只留在这台机器的浏览器里。</p>
+    <input type="text" id="secretInput" placeholder="desktop-pet-dev-secret-2026" autocomplete="off" spellcheck="false">
+    <div class="acts">
+      <button class="btn" id="secretCancel">算了</button>
+      <button class="btn clay" id="secretSave">记住并重试</button>
+    </div>
+  </div>
+</div>
+
+<!-- 聊天历史弹窗（A3） -->
+<div class="modal" id="chatModal">
+  <div class="box wide">
+    <h3>📜 我们说过的话</h3>
+    <p>来自 <span class="paper-code">GET /app/chat</span> 的完整对话记忆，与语音聊天共用同一份历史。</p>
+    <div class="chat-history" id="chatHistory"><div class="blank">加载中…</div></div>
+    <div class="acts">
+      <button class="btn" id="chatModalExport">⬇ 导出 CSV</button>
+      <button class="btn red" id="chatModalClear">🗑 清空</button>
+      <button class="btn clay" id="chatModalClose">合上</button>
+    </div>
+  </div>
+</div>
+
+<script>
+/* ==========================================================================
+   Pip 的日记 · 桌宠控制台前端
+   结构：Const → Util → Net → Secret → API → Poller → Nav → Diary 转译 → 各页模块
+   契约：docs/console_api.md
+   ========================================================================== */
+(function () {
+  'use strict';
+
+  /* ------------------------------------------------------------------ *
+   *  常量
+   * ------------------------------------------------------------------ */
+  var TIMEOUT_MS  = 8000;     // 默认请求超时
+  var TIMEOUT_LLM = 45000;    // 走 LLM 的接口（simulate / report / voice）
+  var POLL_FAST = 2000, POLL_SLOW = 10000, POLL_LOG = 5000, POLL_IDLE = 10000;
+
+  // DeepFace 7 类情绪 → 中文 / emoji / 数值轴 / 纸面配色
+  var EMO = {
+    happy:    { cn: '开心', e: '😊', v:  2, c: '#7fb069' },
+    surprise: { cn: '惊讶', e: '😲', v:  1, c: '#e0a35f' },
+    neutral:  { cn: '平静', e: '😐', v:  0, c: '#a89c88' },
+    disgust:  { cn: '嫌弃', e: '🤢', v: -1, c: '#8f7a9e' },
+    fear:     { cn: '害怕', e: '😨', v: -1, c: '#a0522d' },
+    sad:      { cn: '难过', e: '😢', v: -2, c: '#6b8ea4' },
+    angry:    { cn: '生气', e: '😠', v: -2, c: '#d64545' }
+  };
+  var EMO_ORDER = ['happy', 'surprise', 'neutral', 'disgust', 'fear', 'sad', 'angry'];
+
+  // tools.py 的 12 个 play_voice key → 中文标签（前 4 个是右栏默认展示的）
+  var PRESETS = [
+    ['welcome', '欢迎回来'], ['drink_water', '喝口水'], ['eye_care', '护眼'], ['encourage', '打打气'],
+    ['sit_30', '久坐 30'], ['sit_60', '久坐 60'], ['sit_90', '久坐 90'],
+    ['comfort_sad', '安慰难过'], ['comfort_stress', '缓解压力'], ['tired', '疲惫关怀'],
+    ['late_night', '熬夜'], ['happy_hi', '开心问候']
+  ];
+
+  // B4 六表情（走 /app/control 的 expression action）
+  var EXPRESSIONS = [
+    ['happy', '开心', '😊'], ['sad', '难过', '😢'], ['angry', '生气', '😠'],
+    ['neutral', '平静', '😐'], ['tired', '疲惫', '😪'], ['warning', '警告', '⚠️']
+  ];
+
+  // C3 人格（label 以 GET /app/settings 的 personas 为准，这里是兜底 + 图标）
+  var PERSONA_META = {
+    gentle: { icon: '🌸', label: '温柔陪伴', desc: '轻声细语，像会担心你的朋友' },
+    coach:  { icon: '💪', label: '严格教练', desc: '直接果断，命令式的督促' },
+    buddy:  { icon: '😏', label: '唠嗑损友', desc: '玩笑与调侃里藏着关心' }
+  };
+
+  var SOURCE_CN = { sensor: '传感器', chat: '聊天', simulate: '模拟', manual: '手动' };
+  var TOOL_CN = {
+    play_voice: '播放语音', robot_speak: '开口说话', set_expression: '换表情',
+    move_forward: '前进', move_backward: '后退', turn_left: '左转', turn_right: '右转',
+    stop_robot: '停下', emergency_stop: '紧急停止', warn_user: '发出提醒',
+    comfort_user: '安慰主人', noop: '什么都不做'
+  };
+  var EXP_CN = { happy: '开心', sad: '难过', angry: '生气', neutral: '平静', tired: '疲惫', warning: '警告' };
+  var LEVEL_CN = { gentle: '轻柔', firm: '坚定', urgent: '紧急' };
+  var WEEK_CN = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
+
+  // 暖色纸面调色板（应用条形图 / 时间线带用）
+  var APP_COLORS = ['#e07a5f', '#7fb069', '#c9a227', '#6b8ea4', '#a0522d', '#b07aa1', '#5f9ea0', '#d99a6c'];
+
+  /* ------------------------------------------------------------------ *
+   *  Util — DOM / 格式化 / toast
+   * ------------------------------------------------------------------ */
+  var U = {
+    $: function (id) { return document.getElementById(id); },
+    qs: function (sel, root) { return (root || document).querySelector(sel); },
+    qsa: function (sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); },
+
+    /** HTML 转义 —— 所有来自接口的文本都要过一遍 */
+    esc: function (s) {
+      if (s === null || s === undefined) return '';
+      return String(s)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    },
+
+    clock: function (ts) {
+      if (!ts) return '--:--:--';
+      var d = new Date(ts * 1000);
+      return U.pad(d.getHours()) + ':' + U.pad(d.getMinutes()) + ':' + U.pad(d.getSeconds());
+    },
+    hhmm: function (ts) {
+      if (!ts) return '--:--';
+      var d = new Date(ts * 1000);
+      return U.pad(d.getHours()) + ':' + U.pad(d.getMinutes());
+    },
+    pad: function (n) { return (n < 10 ? '0' : '') + n; },
+
+    /** 秒 → "X 分钟" / "X 小时 Y 分" */
+    dur: function (sec) {
+      sec = Math.max(0, Math.round(Number(sec) || 0));
+      if (sec < 60) return sec + ' 秒';
+      if (sec < 3600) {
+        var m = Math.floor(sec / 60), s = sec % 60;
+        return m + ' 分钟' + (s ? ' ' + s + ' 秒' : '');
+      }
+      var h = Math.floor(sec / 3600), mm = Math.round((sec % 3600) / 60);
+      return h + ' 小时' + (mm ? ' ' + mm + ' 分' : '');
+    },
+
+    age: function (sec) {
+      if (sec === null || sec === undefined) return '--';
+      var n = Number(sec);
+      if (!isFinite(n)) return '--';
+      if (n < 60) return n.toFixed(1) + 's';
+      if (n < 3600) return Math.round(n / 60) + 'm';
+      return (n / 3600).toFixed(1) + 'h';
+    },
+
+    thousand: function (n) {
+      var v = Math.round(Number(n) || 0);
+      return String(v).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    },
+
+    emo: function (key) { return EMO[key] || { cn: key || '未知', e: '❓', v: 0, c: '#a89c88' }; },
+
+    /**
+     * 应用配色。先查按时长排名分配的色表（保证前几名互不撞色，
+     * 且条形图与时间线带用同一套），查不到再回落到字符串 hash。
+     */
+    _appMap: {},
+    assignAppColors: function (names) {
+      var map = {};
+      (names || []).forEach(function (n, i) { map[n] = APP_COLORS[i % APP_COLORS.length]; });
+      U._appMap = map;
+    },
+    appColor: function (name) {
+      var s = String(name || 'unknown');
+      if (U._appMap[s]) return U._appMap[s];
+      var h = 0;
+      for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+      return APP_COLORS[h % APP_COLORS.length];
+    },
+
+    toast: function (msg, kind, ms) {
+      var wrap = U.$('toasts');
+      if (!wrap) return;
+      var el = document.createElement('div');
+      el.className = 'toast' + (kind ? ' ' + kind : '');
+      var icon = kind === 'err' ? '⛔' : (kind === 'ok' ? '✅' : '📎');
+      el.innerHTML = '<span>' + icon + '</span><span>' + U.esc(msg) + '</span>';
+      wrap.appendChild(el);
+      setTimeout(function () {
+        el.classList.add('out');
+        setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 320);
+      }, ms || (kind === 'err' ? 4600 : 2800));
+    },
+
+    fill: function (id, html) { var n = U.$(id); if (n) n.innerHTML = html; },
+    text: function (id, s) { var n = U.$(id); if (n) n.textContent = s; },
+    show: function (id, on) { var n = U.$(id); if (n) n.style.display = on ? '' : 'none'; },
+
+    svg: function (viewBox, inner, style) {
+      return '<svg class="chart" viewBox="' + viewBox + '" ' +
+             (style ? 'style="' + style + '" ' : '') +
+             'xmlns="http://www.w3.org/2000/svg" role="img">' + inner + '</svg>';
+    },
+
+    blank: function (icon, text) {
+      return '<div class="blank"><span class="ic">' + icon + '</span>' + text + '</div>';
+    },
+
+    /** conic-gradient 环形进度（0–1） */
+    ring: function (el, pct, color) {
+      if (!el) return;
+      var p = Math.max(0, Math.min(1, Number(pct) || 0)) * 100;
+      el.style.background = 'conic-gradient(' + (color || '#e07a5f') + ' 0 ' + p.toFixed(1) + '%,' +
+                            '#e4dbc8 ' + p.toFixed(1) + '% 100%)';
+    }
+  };
+
+  /* ------------------------------------------------------------------ *
+   *  Net — 在线/离线（GET 连续失败判定）
+   * ------------------------------------------------------------------ */
+  var Net = {
+    fails: 0,
+    ok: function () { if (this.fails) { this.fails = 0; document.body.classList.remove('offline'); } },
+    fail: function () { this.fails++; if (this.fails >= 2) document.body.classList.add('offline'); }
+  };
+
+  /* ------------------------------------------------------------------ *
+   *  Secret — X-Pet-Secret 读写与纸张风弹窗
+   * ------------------------------------------------------------------ */
+  var Secret = {
+    KEY: 'pet_secret',
+    _resolve: null,
+
+    get: function () { try { return localStorage.getItem(this.KEY) || ''; } catch (e) { return ''; } },
+    set: function (v) { try { localStorage.setItem(this.KEY, v); } catch (e) { /* 隐私模式忽略 */ } this.render(); },
+
+    render: function () {
+      var has = !!this.get();
+      var chip = U.$('chipSecret');
+      if (chip) {
+        chip.className = 'chip tiny tap' + (has ? ' ok' : ' mute');
+        chip.title = has ? '写操作已带密钥（点击修改）' : '还没设密钥，写操作会被拒绝（点击设置）';
+      }
+      U.text('secretText', has ? '已配对' : '未配对');
+    },
+
+    ask: function () {
+      var self = this;
+      var modal = U.$('secretModal'), input = U.$('secretInput');
+      modal.classList.add('show');
+      input.value = self.get();
+      setTimeout(function () { input.focus(); input.select(); }, 40);
+      return new Promise(function (resolve) {
+        if (self._resolve) self._resolve(false);   // 后来的调用覆盖前一个等待者
+        self._resolve = resolve;
+      });
+    },
+    close: function (saved) {
+      U.$('secretModal').classList.remove('show');
+      var r = this._resolve; this._resolve = null;
+      if (r) r(!!saved);
+    },
+
+    init: function () {
+      var self = this;
+      U.$('chipSecret').addEventListener('click', function () { self.ask(); });
+      U.$('secretCancel').addEventListener('click', function () { self.close(false); });
+      U.$('secretSave').addEventListener('click', function () {
+        var v = U.$('secretInput').value.trim();
+        if (!v) { U.toast('暗号不能是空的', 'err'); return; }
+        self.set(v);
+        self.close(true);
+        U.toast('暗号记住了，只存在这台机器上', 'ok');
+      });
+      U.$('secretInput').addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter') U.$('secretSave').click();
+      });
+      U.$('secretModal').addEventListener('mousedown', function (ev) {
+        if (ev.target === U.$('secretModal')) self.close(false);
+      });
+      this.render();
+    }
+  };
+
+  /* ------------------------------------------------------------------ *
+   *  API — 统一 fetch 封装（超时 / JSON / 401 重试 / toast）
+   * ------------------------------------------------------------------ */
+  var API = {
+    _raw: function (method, path, body, timeout) {
+      var ctrl = new AbortController();
+      var timer = setTimeout(function () { ctrl.abort(); }, timeout || TIMEOUT_MS);
+      var opt = { method: method, signal: ctrl.signal, cache: 'no-store' };
+      if (method === 'POST') {
+        opt.headers = { 'Content-Type': 'application/json', 'X-Pet-Secret': Secret.get() };
+        opt.body = JSON.stringify(body || {});
+      }
+      return fetch(path, opt).then(function (res) {
+        return res.text().then(function (txt) {
+          var data = null;
+          if (txt) { try { data = JSON.parse(txt); } catch (e) { data = { raw: txt }; } }
+          if (!res.ok) {
+            var msg = (data && (data.detail || data.msg || data.message || data.error)) || ('HTTP ' + res.status);
+            if (typeof msg !== 'string') msg = JSON.stringify(msg);
+            var err = new Error(msg);
+            err.status = res.status; err.data = data;
+            throw err;
+          }
+          return data === null ? {} : data;
+        });
+      }, function (e) {
+        var err = new Error(e && e.name === 'AbortError' ? '请求超时' : '网络不可达');
+        err.network = true;
+        throw err;
+      }).then(function (v) {
+        clearTimeout(timer); return v;
+      }, function (e) {
+        clearTimeout(timer); throw e;
+      });
+    },
+
+    /** GET：不需要密钥；失败计入离线判定 */
+    get: function (path, opts) {
+      opts = opts || {};
+      return API._raw('GET', path, null, opts.timeout).then(function (data) {
+        Net.ok(); return data;
+      }, function (err) {
+        if (err.network) Net.fail();
+        if (!opts.silent) U.toast(short(path) + '：' + err.message, 'err');
+        throw err;
+      });
+    },
+
+    /** POST：自动带 X-Pet-Secret；401 弹密钥框并自动重试一次 */
+    post: function (path, body, opts) {
+      opts = opts || {};
+      var t = opts.timeout;
+      return API._raw('POST', path, body, t).then(function (data) {
+        Net.ok(); return data;
+      }, function (err) {
+        if (err.status === 401) {
+          return Secret.ask().then(function (saved) {
+            if (!saved) { var e2 = new Error('已取消：没给暗号'); e2.cancelled = true; throw e2; }
+            return API._raw('POST', path, body, t).then(function (d) { Net.ok(); return d; });
+          });
+        }
+        throw err;
+      }).catch(function (err) {
+        if (err.network) Net.fail();
+        if (!opts.silent && !err.cancelled) U.toast(short(path) + '：' + err.message, 'err');
+        throw err;
+      });
+    }
+  };
+
+  function short(path) { return String(path).replace(/^\/app\//, '').replace(/\?.*$/, '') || path; }
+
+  /* ------------------------------------------------------------------ *
+   *  Poller — 只跑当前页用得到的接口；页面隐藏时暂停
+   * ------------------------------------------------------------------ */
+  var Poller = {
+    jobs: [], active: null, timer: null,
+
+    add: function (name, everyFor, fn) {
+      this.jobs.push({ name: name, everyFor: everyFor, fn: fn, last: 0, busy: false });
+    },
+
+    tick: function () {
+      if (document.hidden || !this.active) return;
+      var now = Date.now(), page = this.active;
+      this.jobs.forEach(function (j) {
+        var every = j.everyFor(page);
+        if (every === null || every === undefined) return;
+        if (j.busy || now - j.last < every) return;
+        j.last = now; j.busy = true;
+        Promise.resolve()
+          .then(j.fn)
+          .catch(function () { /* 错误已在 API 层 toast */ })
+          .then(function () { j.busy = false; });
+      });
+    },
+
+    setPage: function (page) {
+      this.active = page;
+      this.jobs.forEach(function (j) { j.last = 0; });
+      this.tick();
+    },
+
+    start: function () {
+      var self = this;
+      if (this.timer) return;
+      this.timer = setInterval(function () { self.tick(); }, 500);
+      document.addEventListener('visibilitychange', function () {
+        if (!document.hidden) self.setPage(self.active);   // 回前台立刻补一次
+      });
+    }
+  };
+
+  /* ------------------------------------------------------------------ *
+   *  共享状态
+   * ------------------------------------------------------------------ */
+  var Store = {
+    state: null,        // GET /app/state
+    settings: null,     // settings 对象
+    personas: null,     // {key:{label}}
+    decisions: [],      // 最近决策
+    metricsTotal: 0
+  };
+
+  /* ------------------------------------------------------------------ *
+   *  Nav — 六个页面（日记 + 五个子页）
+   * ------------------------------------------------------------------ */
+  var PAGES = [
+    { id: 'data',     icon: '📊', label: '数据' },
+    { id: 'remote',   icon: '🎛', label: '遥控' },
+    { id: 'settings', icon: '⚙', label: '设置' },
+    { id: 'demo',     icon: '🎬', label: '演示' },
+    { id: 'system',   icon: '🩺', label: '系统' }
+  ];
+
+  var Nav = {
+    current: null,
+    mods: {},           // id → {init, enter}
+
+    render: function () {
+      var self = this;
+      var diary = U.$('navDiary'), sub = U.$('navSub');
+      if (diary) {
+        diary.innerHTML = PAGES.map(function (p) {
+          return '<button data-go="' + p.id + '">' + p.icon + ' ' + p.label + '</button>';
+        }).join('');
+      }
+      if (sub) {
+        sub.innerHTML = '<button class="back" data-go="diary">← 日记</button>' +
+          PAGES.map(function (p) {
+            return '<button data-go="' + p.id + '"' +
+              (self.current === p.id ? ' class="on"' : '') + '>' + p.icon + ' ' + p.label + '</button>';
+          }).join('');
+      }
+      U.qsa('[data-go]').forEach(function (b) {
+        b.addEventListener('click', function () { self.go(b.getAttribute('data-go')); });
+      });
+    },
+
+    go: function (name) {
+      if (name !== 'diary' && !this.mods[name]) name = 'diary';
+      this.current = name;
+      U.qsa('.page').forEach(function (p) {
+        p.classList.toggle('active', p.id === 'page-' + name);
+      });
+      U.show('navSub', name !== 'diary');
+      this.render();
+      try { history.replaceState(null, '', '#' + name); } catch (e) { /* file:// 忽略 */ }
+      var m = this.mods[name];
+      if (m && m.enter) { try { m.enter(); } catch (e) { /* noop */ } }
+      Poller.setPage(name);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+
+    init: function () {
+      var self = this;
+      this.render();
+      Object.keys(this.mods).forEach(function (k) {
+        var m = self.mods[k];
+        if (m.init) { try { m.init(); } catch (e) { console.error('[init ' + k + ']', e); } }
+      });
+    }
+  };
+
+  /* ================================================================== *
+   *  日记体转译 —— 本设计的灵魂
+   *  决策记录 → 第一人称句子 + 等宽技术脚注
+   * ================================================================== */
+  var Diary = {
+
+    /** 从 trigger "… sit=65min" 里抠出连坐分钟数 */
+    sitMin: function (d) {
+      var m = /sit=(\d+)min/.exec(String(d.trigger || ''));
+      if (m) return Number(m[1]);
+      var key = (d.args && d.args.message) || '';
+      var k = /sit_(\d+)/.exec(key);
+      return k ? Number(k[1]) : null;
+    },
+
+    /** 从 trigger/note `用户说: "X"` 里抠出用户原话 */
+    userSaid: function (d) {
+      var src = String(d.trigger || d.note || '');
+      var m = /用户说:\s*"([\s\S]*?)"\s*$/.exec(src);
+      return m ? m[1] : '';
+    },
+
+    /** play_voice 的 12 个 key → 第一人称句式 */
+    voiceLine: function (d, out) {
+      var key = String((d.args && d.args.message) || '');
+      var q = '“' + U.esc(out) + '”';
+      if (/^sit_/.test(key)) {
+        var n = Diary.sitMin(d);
+        return '我的人类已经连坐 <b>' + (n === null ? '很久' : n + ' 分钟') + '</b>了，我开口提醒：' + q;
+      }
+      switch (key) {
+        case 'welcome':        return '他回来啦！我打了个招呼：' + q;
+        case 'drink_water':    return '提醒他喝口水：' + q;
+        case 'comfort_sad':
+        case 'comfort_stress': return '看他心情不太对，我轻声安慰：' + q;
+        case 'tired':          return '他看起来累坏了，我小声说：' + q;
+        case 'eye_care':       return '盯屏幕这么久，眼睛要抗议了，我提醒他：' + q;
+        case 'late_night':     return '夜这么深了，我劝他早点休息：' + q;
+        case 'encourage':      return '他好像有点卡住，我给他打气：' + q;
+        case 'happy_hi':       return '他今天心情不错，我也跟着高兴：' + q;
+        default:               return '我播了条语音：' + q;
+      }
+    },
+
+    /** tool → 句子（不含 chat/manual/suppressed 的特判） */
+    toolLine: function (d, out) {
+      var tool = String(d.tool || 'noop');
+      var a = d.args || {};
+      var q = '“' + U.esc(out) + '”';
+      switch (tool) {
+        case 'play_voice':     return Diary.voiceLine(d, out);
+        case 'robot_speak':    return '我说了句：' + q;
+        case 'comfort_user':   return '我安慰了他一下。';
+        case 'warn_user':      return '屏幕时间太久了，我发出 <b>' +
+                                      U.esc(LEVEL_CN[a.level] || a.level || '') + '</b> 级提醒。';
+        case 'set_expression': return '我换上了' + U.esc(EXP_CN[a.type] || a.type || '') + '的表情。';
+        case 'move_forward':   return Diary.moveLine('前进', a);
+        case 'move_backward':  return Diary.moveLine('后退', a);
+        case 'turn_left':      return Diary.moveLine('左转', a);
+        case 'turn_right':     return Diary.moveLine('右转', a);
+        case 'stop_robot':     return '我停下来了。';
+        case 'emergency_stop': return '危险！我立刻刹住了所有轮子。';
+        case 'noop':           return '一切正常，我就静静陪着。';
+        default:
+          return '我做了件事：<span class="mono">' + U.esc(tool) + '</span>' + (out ? '，结果是 ' + q : '。');
+      }
+    },
+    moveLine: function (cn, a) {
+      var dsec = a && a.duration !== undefined && a.duration !== null ? Number(a.duration) : null;
+      return '我在桌上' + cn + '了 ' + (dsec === null ? '一小段' : '<b>' + dsec + 's</b>') + '。';
+    },
+
+    /** 脚注的「关键参数」 */
+    keyArg: function (d) {
+      var tool = String(d.tool || ''), a = d.args || {};
+      if (tool === 'play_voice') return a.message || '';
+      if (tool === 'set_expression') return a.type || '';
+      if (tool === 'comfort_user') return a.emotion || '';
+      if (tool === 'warn_user') return a.level || '';
+      if (tool === 'robot_speak') return a.tone || '';
+      if (/^(move_|turn_)/.test(tool)) {
+        var p = [];
+        if (a.duration !== undefined) p.push(a.duration + 's');
+        if (a.speed !== undefined) p.push('v' + a.speed);
+        return p.join(' ');
+      }
+      var keys = Object.keys(a);
+      if (!keys.length) return '';
+      try {
+        var s = JSON.stringify(a);
+        return s.length > 42 ? s.slice(0, 41) + '…' : s;
+      } catch (e) { return ''; }
+    },
+
+    /** 一条决策 → 日记 HTML */
+    entry: function (d) {
+      var source = String(d.source || 'sensor');
+      var out = String(d.speak_text || d.result || '');
+      var cls = '', tag = '', say = '';
+
+      if (d.suppressed) {
+        cls = ' sup';
+        say = '又想唠叨来着，但刚说过，忍住了。（冷却中）';
+      } else if (source === 'chat') {
+        var said = Diary.userSaid(d);
+        var reply = out || '（它没说话）';
+        say = said
+          ? '他对我说：“' + U.esc(said) + '”。我回他：“' + U.esc(reply) + '”'
+          : '我们聊了两句，我回他：“' + U.esc(reply) + '”';
+        cls = ' warm';
+      } else if (source === 'manual') {
+        say = '主人在控制台亲自动手：<b>' + U.esc(TOOL_CN[d.tool] || d.tool || '未知动作') + '</b>。';
+        if (d.tool === 'emergency_stop') { cls = ' danger'; say = '主人一把按下急停 —— 我立刻刹住了所有轮子。'; }
+      } else {
+        say = Diary.toolLine(d, out);
+        if (d.tool === 'emergency_stop') cls = ' danger';
+        else if (d.tool === 'noop') cls = ' quiet';
+        else if (d.tool === 'comfort_user' ||
+                 (d.tool === 'play_voice' && /^comfort_/.test(String((d.args || {}).message || '')))) cls = ' warm';
+      }
+
+      if (source === 'simulate') tag = '<span class="tag">模拟</span>';
+      else if (source === 'chat') tag = '<span class="tag chat">聊天</span>';
+      else if (source === 'manual') tag = '<span class="tag manual">手动</span>';
+
+      // 技术脚注永远保留
+      var ka = Diary.keyArg(d);
+      var foot = U.esc(source) + ' · ' + U.esc(d.tool || 'noop') + '(' + U.esc(ka) + ')' +
+        (d.latency_ms !== null && d.latency_ms !== undefined ? ' · ' + U.thousand(d.latency_ms) + 'ms' : '') +
+        (d.id !== undefined ? ' · #' + U.esc(d.id) : '');
+      if (d.suppressed && d.suppress_reason) foot += ' · ' + U.esc(d.suppress_reason);
+      if (d.trigger && source !== 'chat' && source !== 'manual') foot += '\n' + U.esc(d.trigger);
+
+      return '<div class="entry' + cls + '">' +
+        '<span class="when">' + U.hhmm(d.ts) + '</span>' +
+        '<div class="bubble">' +
+          '<div class="say">' + say + tag + '</div>' +
+          '<div class="foot">' + foot + '</div>' +
+        '</div></div>';
+    },
+
+    /** 头部日期行 + 引语 */
+    header: function (st) {
+      var now = new Date();
+      var dateStr = (now.getMonth() + 1) + '月' + now.getDate() + '日 · ' + WEEK_CN[now.getDay()];
+      var f = st && st.fusion;
+      var emo = f && f.emotion;
+      var usage = f && f.usage;
+      var robot = f && f.robot;
+
+      if (emo) {
+        var m = U.emo(emo.emotion);
+        var conf = Math.round((Number(emo.confidence) || 0) * 100);
+        U.text('headMeta', dateStr + ' · 心情：' + m.cn + ' ' + conf + '%');
+      } else {
+        U.text('headMeta', dateStr + ' · 还没看到他');
+      }
+
+      var quote;
+      if (!f) {
+        quote = '还没收到 Pi 的消息……可以去演示页注入一个状态。';
+      } else if (robot && robot.edge_danger) {
+        quote = '注意，我离桌沿有点近了，先老老实实待着不动。';
+      } else if (st && st.dnd_active) {
+        quote = '他想安静一会儿，我把嘴闭上，只是陪着。';
+      } else {
+        var th = (st.settings && st.settings.sit_thresholds_min) || { urgent: 90 };
+        var contMin = usage ? Math.round((Number(usage.continuous_time) || 0) / 60) : 0;
+        var badMood = emo && ['sad', 'angry', 'fear'].indexOf(emo.emotion) >= 0;
+        var app = usage && usage.current_app && usage.current_app !== 'unknown' ? usage.current_app : '';
+        if (contMin >= (th.urgent || 90)) {
+          quote = '他已经连坐 ' + contMin + ' 分钟了，我在想什么时候开口比较好。';
+        } else if (badMood) {
+          quote = '他今天看起来不太开心，我想在旁边多陪他一会儿。';
+        } else if (app) {
+          quote = '我的人类在用 ' + app + '，我在桌上巡逻，一切都好。';
+        } else {
+          quote = '今天很安静，我趴在桌角，等他抬头看我一眼。';
+        }
+      }
+      U.text('headQuote', '“' + quote + '”');
+    }
+  };
+
+  /* ------------------------------------------------------------------ *
+   *  头部渲染（宠物脸 / 名字 / 三胶囊 / DND / PC / 密钥）
+   * ------------------------------------------------------------------ */
+  function chip(id, cls, text, title) {
+    var n = U.$(id);
+    if (!n) return;
+    n.className = 'chip' + (cls ? ' ' + cls : '');
+    n.textContent = text;
+    if (title) n.title = title;
+  }
+
+  function renderHead(st) {
+    var s = (st && st.settings) || Store.settings || {};
+    var persona = s.persona || {};
+    var name = persona.pet_name || 'Pip';
+    U.text('petTitle', name + ' 的日记');
+    U.text('feedPetName', name);
+    U.text('speakPetName', name);
+    var chatBox = U.$('chatText');
+    if (chatBox) chatBox.placeholder = '对 ' + name + ' 说点什么…（和语音聊天共享记忆）';
+    document.title = name + ' 的日记 · 桌宠控制台';
+
+    Diary.header(st);
+    if (!st) return;
+
+    // Pi
+    var face = U.$('petFace');
+    if (st.pi_online) {
+      chip('chipPi', 'ok', 'Pi ● 醒着', '在线 · 最近数据 ' + U.age(st.pi_age_s) + ' 前');
+      if (face) face.classList.remove('asleep');
+    } else if (st.pi_age_s === null || st.pi_age_s === undefined) {
+      chip('chipPi', 'mute', 'Pi ● 还没消息', '还没收到过 /pi/upload');
+      if (face) face.classList.add('asleep');
+    } else {
+      chip('chipPi', 'bad', 'Pi ● 睡着了', '离线 · 最近数据 ' + U.age(st.pi_age_s) + ' 前');
+      if (face) face.classList.add('asleep');
+    }
+
+    // 大脑（LLM）
+    var llm = st.llm || {};
+    var lastOk = llm.last_ok_ts ? (Date.now() / 1000 - llm.last_ok_ts) : null;
+    if (llm.ok) {
+      chip('chipLlm', 'ok', '大脑 ● 清醒',
+        '最近一次调用成功' + (lastOk !== null ? ' · ' + U.age(lastOk) + ' 前' : ''));
+    } else if (llm.last_error) {
+      chip('chipLlm', 'bad', '大脑 ● 迷糊', '最近一次调用失败 · ' + llm.last_error);
+    } else {
+      chip('chipLlm', 'mute', '大脑 ● 还没说话', '还没调用过 LLM');
+    }
+
+    // 桌沿
+    var robot = (st.fusion && st.fusion.robot) || null;
+    if (!robot) chip('chipEdge', 'mute', '桌沿 · 未知', '还没收到红外数据');
+    else if (robot.edge_danger) chip('chipEdge', 'bad', '桌沿 ⚠ 危险', '检测到桌沿，紧急路径永远放行');
+    else chip('chipEdge', 'ok', '桌沿 ✓ 安全', '红外未检测到桌沿');
+
+    // PC 采集端
+    var pcChip = U.$('chipPc');
+    if (pcChip) {
+      pcChip.className = 'chip tiny ' + (st.pc_online ? 'ok' : (st.pc_age_s === null || st.pc_age_s === undefined ? 'mute' : 'bad'));
+      pcChip.textContent = '💻 PC 采集 ' + (st.pc_online ? U.age(st.pc_age_s) : (st.pc_age_s === null || st.pc_age_s === undefined ? '--' : '离线'));
+      pcChip.title = 'POST /pc/upload < 30s 视为在线';
+    }
+
+    // 勿扰
+    var dnd = U.$('chipDnd');
+    if (dnd) {
+      dnd.classList.toggle('show', !!st.dnd_active);
+      var until = (s.dnd && s.dnd.until_ts) || 0;
+      var left = until - Date.now() / 1000;
+      U.text('dndLeft', (st.dnd_active && left > 0) ? ' · 还剩 ' + U.dur(left) : '');
+    }
+  }
+
+  /* ================================================================== *
+   *  页面 0 — 日记（A2 决策流 + B6 聊天 + B1 开关 + B5 说话 + 久坐卡）
+   * ================================================================== */
+  Nav.mods.diary = (function () {
+    var sending = false, morePresets = false;
+
+    /* ---------- 状态卡（久坐环 + 情绪脚注） ---------- */
+    function paintState(st) {
+      var f = st.fusion;
+      var th = (st.settings && st.settings.sit_thresholds_min) || { gentle: 30, firm: 60, urgent: 90 };
+      U.text('sitTh', '提醒点：' + th.gentle + ' / ' + th.firm + ' / ' + th.urgent + ' 分钟');
+
+      var usage = f && f.usage;
+      if (usage) {
+        var contMin = Math.round((Number(usage.continuous_time) || 0) / 60);
+        var app = usage.current_app || 'unknown';
+        var todayMin = Math.round((Number(usage.today_total) || 0) / 60);
+        U.text('sitMin', contMin);
+        U.text('sitApp', '应用：' + app);
+        U.text('sitToday', todayMin + ' 分钟');
+        U.text('sitLead', contMin >= (th.urgent || 90)
+          ? '他坐太久了，我快忍不住了'
+          : (contMin >= (th.firm || 60) ? '陪他连着坐了 ' + contMin + ' 分钟' : '陪他坐了 ' + contMin + ' 分钟'));
+        var pct = contMin / Math.max(1, th.urgent || 90);
+        U.ring(U.$('sitRing'), pct,
+          contMin >= (th.urgent || 90) ? '#d64545' : (contMin >= (th.firm || 60) ? '#a0522d' : '#e07a5f'));
+      } else {
+        U.text('sitMin', '--');
+        U.text('sitApp', '应用：--');
+        U.text('sitToday', '--');
+        U.text('sitLead', '还没开始陪他');
+        U.ring(U.$('sitRing'), 0);
+      }
+
+      var emo = f && f.emotion;
+      if (emo) {
+        var m = U.emo(emo.emotion);
+        var conf = Math.round((Number(emo.confidence) || 0) * 100);
+        U.fill('sitMood', m.e + ' ' + U.esc(m.cn) + ' ' + conf + '% · ' +
+          (emo.face_detected ? '看得见他的脸' : '<span style="opacity:.7">没看见人</span>'));
+      } else {
+        U.fill('sitMood', '😶 还没看到他的脸');
+      }
+      U.text('sitTs', U.clock(st.ts));
+    }
+
+    /* ---------- 日记流 ---------- */
+    function paintFeed(list) {
+      var box = U.$('diaryFeed');
+      if (!box) return;
+      var pending = U.$('feedPending');
+      var pendingHtml = pending ? pending.outerHTML : '';
+      U.text('feedMeta', (list && list.length ? list.length + ' 条 · 环形缓冲 50' : '0 条'));
+      if (!list || !list.length) {
+        box.innerHTML = pendingHtml ||
+          U.blank('🫧', '还没有写下的日记 — 去<b>演示</b>页注入一次状态，或者直接和它说句话');
+        return;
+      }
+      box.innerHTML = pendingHtml + list.map(Diary.entry).join('');
+    }
+
+    function refresh() {
+      return API.get('/app/decisions?limit=50', { silent: true }).then(function (d) {
+        var list = (d && d.decisions) || [];
+        Store.decisions = list;
+        paintFeed(list);
+        if (Nav.current === 'demo') Nav.mods.demo.paintLatest(list);
+        return list;
+      });
+    }
+
+    /* ---------- B6 说话 ---------- */
+    function setSending(on, text) {
+      sending = on;
+      U.$('chatText').disabled = on;
+      U.$('chatSend').disabled = on;
+      U.$('chatSend').innerHTML = on ? '<span class="spin">⏳</span> 说着呢' : '说给它听';
+      var box = U.$('diaryFeed');
+      if (!box) return;
+      var old = U.$('feedPending');
+      if (old && old.parentNode) old.parentNode.removeChild(old);
+      if (on) {
+        var ph = U.qs('.blank', box);
+        if (ph && ph.parentNode === box) box.removeChild(ph);
+        box.insertAdjacentHTML('afterbegin',
+          '<div class="entry pending" id="feedPending">' +
+            '<span class="when">' + U.hhmm(Date.now() / 1000) + '</span>' +
+            '<div class="bubble"><div class="say">他对我说：“' + U.esc(text || '') + '”。' +
+              'Pip 正在想<span class="dots"><i></i><i></i><i></i></span></div>' +
+            '<div class="foot">chat · /voice …</div></div></div>');
+      }
+    }
+
+    function send() {
+      if (sending) return;
+      var input = U.$('chatText');
+      var text = input.value.trim();
+      if (!text) return;
+      input.value = '';
+      setSending(true, text);
+      API.post('/voice', { text: text }, { timeout: TIMEOUT_LLM })
+        .then(function (res) {
+          setSending(false);
+          var action = res.action || {};
+          var say = res.speak_text || action.result || '';
+          if (say) U.toast('它回了你：' + say, 'ok', 4200);
+          return refresh();      // chat 记录会出现在日记流里
+        }, function (err) {
+          setSending(false);
+          if (!err.cancelled) U.toast('它没听清：' + err.message, 'err');
+          refresh();
+        });
+    }
+
+    /* ---------- B5 替它说话 ---------- */
+    function say(body, okMsg) {
+      return API.post('/app/say', body, { timeout: 15000, silent: true }).then(function () {
+        U.toast(okMsg || '已经让它开口了', 'ok');
+      }, function (err) {
+        if (err.cancelled) throw err;
+        if (err.status === 403) U.toast('「可以听我说话」关着呢（右栏我们的约定）', 'err');
+        else if (err.status === 502) U.toast('Pi 没接 /speak：' + err.message, 'err');
+        else U.toast('没能说出口：' + err.message, 'err');
+        throw err;
+      });
+    }
+
+    function paintPresets() {
+      var box = U.$('presetChips');
+      if (!box) return;
+      var list = morePresets ? PRESETS : PRESETS.slice(0, 4);
+      box.innerHTML = list.map(function (p) {
+        return '<button data-preset="' + p[0] + '" title="play_voice(' + p[0] + ')">' + p[1] + '</button>';
+      }).join('') +
+        (morePresets
+          ? '<button class="more" data-more="0">收起</button>'
+          : '<button class="more" data-more="1">+ ' + (PRESETS.length - 4) + ' 更多</button>');
+
+      U.qsa('[data-preset]', box).forEach(function (b) {
+        b.addEventListener('click', function () {
+          say({ preset: b.getAttribute('data-preset') }, '播了预设：' + b.textContent).catch(function () {});
+        });
+      });
+      U.qsa('[data-more]', box).forEach(function (b) {
+        b.addEventListener('click', function () {
+          morePresets = b.getAttribute('data-more') === '1';
+          paintPresets();
+        });
+      });
+    }
+
+    /* ---------- A3 聊天历史弹窗 ---------- */
+    function openChatModal() {
+      U.$('chatModal').classList.add('show');
+      U.fill('chatHistory', '<div class="blank"><span class="ic spin">⏳</span>正在翻记忆…</div>');
+      API.get('/app/chat', { silent: true }).then(function (data) {
+        var hist = (data && data.history) || [];
+        if (!hist.length) { U.fill('chatHistory', U.blank('💬', '还没说过话，去日记页打个招呼吧')); return; }
+        U.fill('chatHistory', hist.map(function (m) {
+          var role = String(m.role || m.type || '').toLowerCase();
+          var isUser = role === 'user' || role === 'human';
+          var content = m.content;
+          if (content && typeof content !== 'string') {
+            try { content = JSON.stringify(content); } catch (e) { content = String(content); }
+          }
+          return '<div class="msg ' + (isUser ? 'me' : 'it') + '">' +
+            '<div class="av">' + (isUser ? '🧑' : '🐾') + '</div>' +
+            '<div class="txt">' + U.esc(content || '') + '</div></div>';
+        }).join(''));
+      }, function (err) {
+        U.fill('chatHistory', U.blank('⛔', '读不到聊天记录：' + U.esc(err.message)));
+      });
+    }
+
+    function clearChat() {
+      if (!confirm('确定清空全部聊天历史？会同时删掉本机的历史文件，撤不回来。')) return;
+      API.post('/app/chat/clear', {}).then(function () {
+        U.toast('聊天历史清空了', 'ok');
+        U.fill('chatHistory', U.blank('💬', '聊天历史已清空'));
+      }, function () {});
+    }
+
+    return {
+      init: function () {
+        // 聊天
+        U.$('chatSend').addEventListener('click', send);
+        U.$('chatText').addEventListener('keydown', function (ev) {
+          if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); send(); }
+        });
+
+        // 标题行小链接
+        U.$('linkChatLog').addEventListener('click', openChatModal);
+        U.$('linkExportChat').addEventListener('click', function () { location.href = '/app/export/chat'; });
+        U.$('linkExportDec').addEventListener('click', function () { location.href = '/app/export/decisions'; });
+        U.$('linkClearChat').addEventListener('click', clearChat);
+        U.$('chatModalClose').addEventListener('click', function () { U.$('chatModal').classList.remove('show'); });
+        U.$('chatModalExport').addEventListener('click', function () { location.href = '/app/export/chat'; });
+        U.$('chatModalClear').addEventListener('click', clearChat);
+        U.$('chatModal').addEventListener('mousedown', function (ev) {
+          if (ev.target === U.$('chatModal')) U.$('chatModal').classList.remove('show');
+        });
+
+        // B1 三开关（我们的约定）
+        U.qsa('[data-gate]').forEach(function (cb) {
+          cb.addEventListener('change', function () {
+            var key = cb.getAttribute('data-gate');
+            var body = {};
+            body[key] = cb.checked;
+            Nav.mods.settings.patch(body,
+              (cb.checked ? '好，我' : '好，我不') + ({
+                camera_enabled: '看你的脸了', voice_enabled: '听你说话了', move_enabled: '在桌上跑了'
+              }[key] || '这么做了')).catch(function () { /* 失败已回滚并 toast */ });
+          });
+        });
+
+        // B5
+        paintPresets();
+        U.$('sayBtn').addEventListener('click', function () {
+          var t = U.$('sayText').value.trim();
+          if (!t) { U.toast('先写一句想让它说的话', 'err'); return; }
+          say({ text: t, tone: U.$('sayTone').value }, '已经让它念出来了').then(function () {
+            U.$('sayText').value = '';
+          }, function () {});
+        });
+        U.$('sayText').addEventListener('keydown', function (ev) {
+          if (ev.key === 'Enter') { ev.preventDefault(); U.$('sayBtn').click(); }
+        });
+
+        // B2 急停（常驻头部）
+        var btn = U.$('estop');
+        btn.addEventListener('click', function () {
+          btn.classList.remove('fired');
+          void btn.offsetWidth;
+          btn.classList.add('fired');
+          U.text('estopHint', '正在下发急停…');
+          API.post('/app/control', { action: 'emergency_stop' }, { timeout: 12000 })
+            .then(function () {
+              U.toast('🛑 急停已经下去了', 'ok');
+              U.fill('estopHint', '<span style="color:#a83232">🛑 ' + U.clock(Date.now() / 1000) + ' 已急停</span>');
+              refresh();
+            }, function (err) {
+              if (!err.cancelled) U.fill('estopHint', '<span style="color:#a83232">急停失败，检查 Pi 连接</span>');
+            });
+        });
+      },
+
+      paintState: paintState,
+      paintFeed: paintFeed,
+      refresh: refresh,
+      say: say,
+      paintPresets: paintPresets
+    };
+  })();
+
+  /* ================================================================== *
+   *  页面 1 — 数据（D1 / A5 / D2 / F1 / D3 / D4）
+   * ================================================================== */
+  Nav.mods.data = (function () {
+    var emoHours = 24;
+    var lastReport = '';
+
+    /* ---------- D1：分应用条形图 ---------- */
+    function renderUsageBars(perApp) {
+      var box = U.$('usageBars');
+      if (!box) return;
+      var entries = Object.keys(perApp || {}).map(function (k) {
+        return [k, Number(perApp[k]) || 0];
+      }).filter(function (e) { return e[1] > 0; })
+        .sort(function (a, b) { return b[1] - a[1]; });
+
+      if (!entries.length) { box.innerHTML = U.blank('📭', '今天还没有使用记录'); return; }
+
+      var top = entries.slice(0, 8);
+      var restSum = entries.slice(8).reduce(function (a, e) { return a + e[1]; }, 0);
+      if (restSum > 0) top.push(['其他 (' + (entries.length - 8) + ' 个)', restSum]);
+
+      var max = top[0][1] || 1;
+      var ROW = 34, PAD = 8, BAR_X = 156, BAR_W = 452;
+      var h = top.length * ROW + PAD * 2;
+
+      var inner = top.map(function (e, i) {
+        var y = PAD + i * ROW;
+        var w = Math.max(3, (e[1] / max) * BAR_W);
+        var name = e[0].length > 15 ? e[0].slice(0, 14) + '…' : e[0];
+        var color = (restSum > 0 && e[0].indexOf('其他') === 0) ? '#a89c88' : U.appColor(e[0]);
+        return '<g>' +
+          '<title>' + U.esc(e[0]) + ' · ' + e[1].toFixed(1) + ' 分钟</title>' +
+          '<text x="0" y="' + (y + 20) + '" font-size="13" fill="#2f2a24">' + U.esc(name) + '</text>' +
+          '<rect x="' + BAR_X + '" y="' + (y + 7) + '" width="' + BAR_W + '" height="17" rx="8" fill="#ece3d2"/>' +
+          '<rect x="' + BAR_X + '" y="' + (y + 7) + '" width="' + w.toFixed(1) +
+            '" height="17" rx="8" fill="' + color + '" opacity="0.9"/>' +
+          '<text x="' + (BAR_X + BAR_W + 10) + '" y="' + (y + 20) + '" font-size="12" fill="#8a7f6d">' +
+            e[1].toFixed(1) + 'm</text>' +
+        '</g>';
+      }).join('');
+
+      box.innerHTML = U.svg('0 0 700 ' + h, inner);
+    }
+
+    /* ---------- D1：时间线带状图 ---------- */
+    function renderBand(timeline) {
+      var box = U.$('usageBand');
+      if (!box) return;
+      if (!timeline || !timeline.length) { box.innerHTML = U.blank('📭', '暂无时间线采样'); return; }
+
+      var t0 = timeline[0].ts, t1 = Math.max(timeline[timeline.length - 1].ts, t0 + 60);
+      var span = t1 - t0;
+      var X0 = 8, X1 = 692, W = X1 - X0, Y = 16, H = 46;
+
+      var rects = timeline.map(function (r, i) {
+        var next = timeline[i + 1] ? timeline[i + 1].ts : t1;
+        if (next - r.ts > 180) next = r.ts + 45;      // 断档不铺满
+        var x = X0 + ((r.ts - t0) / span) * W;
+        var w = Math.max(1.4, ((next - r.ts) / span) * W);
+        var app = r.app || 'unknown';
+        return '<rect x="' + x.toFixed(2) + '" y="' + Y + '" width="' + w.toFixed(2) + '" height="' + H +
+          '" fill="' + U.appColor(app) + '" opacity="0.88">' +
+          '<title>' + U.esc(app) + ' · ' + U.hhmm(r.ts) + ' · 连续 ' + U.dur(r.continuous_s) + '</title></rect>';
+      }).join('');
+
+      var ticks = '', TICKS = 6;
+      for (var i = 0; i <= TICKS; i++) {
+        var tx = X0 + (W * i / TICKS);
+        var tt = t0 + span * i / TICKS;
+        ticks += '<line class="gridline" x1="' + tx.toFixed(1) + '" y1="' + Y + '" x2="' + tx.toFixed(1) +
+          '" y2="' + (Y + H) + '"/>' +
+          '<text x="' + tx.toFixed(1) + '" y="' + (Y + H + 16) + '" font-size="11" text-anchor="middle">' +
+          U.hhmm(tt) + '</text>';
+      }
+
+      var count = {};
+      timeline.forEach(function (r) { var a = r.app || 'unknown'; count[a] = (count[a] || 0) + 1; });
+      var legend = Object.keys(count).sort(function (a, b) { return count[b] - count[a]; }).slice(0, 6)
+        .map(function (a, i) {
+          var lx = X0 + i * 116;
+          return '<rect x="' + lx + '" y="0" width="9" height="9" rx="3" fill="' + U.appColor(a) + '"/>' +
+            '<text x="' + (lx + 14) + '" y="9" font-size="11">' +
+            U.esc(a.length > 12 ? a.slice(0, 11) + '…' : a) + '</text>';
+        }).join('');
+
+      box.innerHTML = U.svg('0 0 700 ' + (Y + H + 26), legend + ticks + rects);
+    }
+
+    /* ---------- A5：情绪曲线 ---------- */
+    function renderEmotion(points, hours) {
+      var box = U.$('emoChart');
+      if (!box) return;
+      if (!points || !points.length) {
+        box.innerHTML = U.blank('📭', '最近 ' + hours + ' 小时没有情绪采样');
+        return;
+      }
+      var now = Date.now() / 1000;
+      var t0 = now - hours * 3600, t1 = now;
+      var X0 = 66, X1 = 688, W = X1 - X0;
+      var yOf = function (v) { return 30 + (2 - v) * 40; };
+      var xOf = function (ts) { return X0 + Math.max(0, Math.min(1, (ts - t0) / (t1 - t0))) * W; };
+
+      var rows = [[2, '开心'], [1, '惊讶'], [0, '平静'], [-1, '嫌弃/害怕'], [-2, '难过/生气']];
+      var grid = rows.map(function (r) {
+        return '<line class="gridline" x1="' + X0 + '" y1="' + yOf(r[0]) + '" x2="' + X1 + '" y2="' + yOf(r[0]) + '"/>' +
+          '<text x="' + (X0 - 8) + '" y="' + (yOf(r[0]) + 4) + '" font-size="11" text-anchor="end">' + r[1] + '</text>';
+      }).join('');
+
+      var ticks = '';
+      for (var i = 0; i <= 6; i++) {
+        var tx = X0 + W * i / 6;
+        ticks += '<text x="' + tx.toFixed(1) + '" y="212" font-size="11" text-anchor="middle">' +
+          U.hhmm(t0 + (t1 - t0) * i / 6) + '</text>';
+      }
+
+      var pts = points.map(function (p) {
+        return { x: xOf(p.ts), y: yOf(U.emo(p.emotion).v), p: p };
+      });
+      var poly = pts.map(function (q) { return q.x.toFixed(1) + ',' + q.y.toFixed(1); }).join(' ');
+
+      var step = Math.max(1, Math.ceil(pts.length / 200));
+      var dots = '';
+      for (var k = 0; k < pts.length; k += step) {
+        var q = pts[k], m = U.emo(q.p.emotion);
+        dots += '<circle cx="' + q.x.toFixed(1) + '" cy="' + q.y.toFixed(1) + '" r="3.2" fill="' + m.c + '">' +
+          '<title>' + U.hhmm(q.p.ts) + ' · ' + m.cn + ' · ' +
+          ((Number(q.p.confidence) || 0) * 100).toFixed(0) + '%' +
+          (q.p.face_detected ? '' : ' · 没看见人') + '</title></circle>';
+      }
+
+      var axis = '<line class="axisline" x1="' + X0 + '" y1="196" x2="' + X1 + '" y2="196"/>';
+      var line = '<polyline points="' + poly + '" fill="none" stroke="#e07a5f" stroke-width="2" ' +
+                 'stroke-linejoin="round" opacity="0.8"/>';
+
+      box.innerHTML = U.svg('0 0 700 224', grid + axis + line + dots + ticks) +
+        '<div class="note">共 ' + points.length + ' 个采样点 · 纵轴是情绪价值（开心 +2 ↔ 难过/生气 -2）</div>';
+    }
+
+    /* ---------- D2：提醒响应率 ---------- */
+    function renderEffect(d) {
+      var rate = (d.rate === null || d.rate === undefined) ? null : Number(d.rate);
+      U.text('effRate', rate === null ? '--' : (rate * 100).toFixed(0));
+      U.text('effCount', (d.responded || 0) + ' / ' + (d.total || 0) + ' 次提醒被响应' +
+        (d.pending ? '（还有 ' + d.pending + ' 条在观察）' : ''));
+      U.text('effWindow', '观察窗口 ' + (d.window_min || '--') + ' 分钟');
+
+      var pct = rate === null ? 0 : rate;
+      var color = pct >= 0.7 ? '#7fb069' : (pct >= 0.4 ? '#a0522d' : '#d64545');
+      U.ring(U.$('effRing'), pct, color);
+      U.text('effRingNum', rate === null ? '--' : (pct * 100).toFixed(0));
+
+      var events = d.events || [];
+      U.fill('effEvents', events.length ? events.map(function (e) {
+        return '<div class="evt">' +
+          '<span class="t">' + U.clock(e.ts) + '</span>' +
+          '<span class="k">' + U.esc(e.key) + '</span>' +
+          '<span class="r">' + (e.responded
+            ? '<span class="ok-ink">✅ ' + U.esc(e.response_type || '听了') + '</span>'
+            : '<span class="hint">❌ 没反应</span>') +
+          ' <span class="hint mono">' + (e.elapsed_s !== undefined ? U.dur(e.elapsed_s) : '') + '</span></span>' +
+        '</div>';
+      }).join('') : '<div class="blank">暂无提醒事件</div>');
+    }
+
+    /* ---------- F1：LLM 指标与费用 ---------- */
+    function renderMetrics(m) {
+      U.text('mCalls', U.thousand(m.calls));
+      var f = U.$('mFail');
+      if (f) { f.textContent = U.thousand(m.failures); f.style.color = m.failures ? '#d64545' : ''; }
+      U.fill('mLat', U.thousand(m.avg_latency_ms) + '<span class="unit">ms</span>');
+      var total = (m.prompt_tokens || 0) + (m.completion_tokens || 0);
+      U.text('mTok', U.thousand(total));
+      U.text('mSplit', 'prompt ' + U.thousand(m.prompt_tokens) + ' / completion ' + U.thousand(m.completion_tokens) +
+        (m.by_kind ? ' · ' + Object.keys(m.by_kind).map(function (k) {
+          return k + ' ' + m.by_kind[k].calls;
+        }).join(' / ') : ''));
+      calcCost(total);
+      U.fill('mErr', m.last_error
+        ? '<span class="red-ink">最近一次报错：</span><span class="hint">' + U.esc(m.last_error) + '</span>' : '');
+      Store.metricsTotal = total;
+    }
+
+    function calcCost(total) {
+      var price = Number(U.$('tokenPrice').value) || 0;
+      var cost = (total || 0) / 1e6 * price;
+      U.text('mCost', cost < 0.01 ? cost.toFixed(4) : cost.toFixed(2));
+    }
+
+    /* ---------- 刷新入口 ---------- */
+    function refresh() {
+      return Promise.all([
+        API.get('/app/usage', { silent: true }).then(function (d) {
+          // 先按今日时长排名分配颜色，条形图与时间线带共用同一套
+          U.assignAppColors(Object.keys(d.per_app || {}).sort(function (a, b) {
+            return (Number(d.per_app[b]) || 0) - (Number(d.per_app[a]) || 0);
+          }));
+          renderUsageBars(d.per_app);
+          renderBand(d.timeline);
+          var min = Number(d.today_total_min) || 0;
+          U.text('dataTodayMin', min.toFixed(min < 10 ? 1 : 0));
+          U.text('dataTodayH', '≈ ' + (min / 60).toFixed(1) + ' 小时');
+          U.text('dataAppCount', Object.keys(d.per_app || {}).length);
+          U.text('dataSamples', (d.timeline || []).length);
+          var last = (d.timeline || [])[(d.timeline || []).length - 1];
+          U.text('dataCurApp', last ? last.app : '--');
+        }, function () {}),
+        API.get('/app/emotion/history?hours=' + emoHours, { silent: true })
+          .then(function (d) { renderEmotion(d.points, emoHours); }, function () {}),
+        API.get('/app/effect', { silent: true }).then(renderEffect, function () {}),
+        API.get('/app/metrics', { silent: true }).then(renderMetrics, function () {})
+      ]);
+    }
+
+    /* ---------- D3：报告 ---------- */
+    function runReport(period, btn) {
+      var label = btn.textContent;
+      btn.disabled = true;
+      btn.innerHTML = '<span class="spin">⏳</span> 写着呢…';
+      U.fill('repBox', '<div class="blank"><span class="ic spin">⏳</span>正在让它翻今天的记录，最多 30 秒…</div>');
+      API.post('/app/report', { period: period }, { timeout: TIMEOUT_LLM })
+        .then(function (res) {
+          lastReport = res.report || '(空报告)';
+          U.fill('repBox', '<div class="paper-code block" style="max-height:280px;overflow:auto">' +
+            U.esc(lastReport) + '</div>' +
+            '<div class="note">' + (period === 'today' ? '今日小结' : '本周报告') +
+            ' · 写于 ' + U.clock(Date.now() / 1000) + '</div>');
+          U.show('repSay', true);
+        }, function (err) {
+          U.fill('repBox', U.blank('⛔', '没写出来：' + U.esc(err.message)));
+        })
+        .then(function () { btn.disabled = false; btn.textContent = label; });
+    }
+
+    return {
+      init: function () {
+        U.qsa('#emoHours button').forEach(function (b) {
+          b.addEventListener('click', function () {
+            emoHours = Number(b.getAttribute('data-h'));
+            U.qsa('#emoHours button').forEach(function (x) { x.classList.remove('on'); });
+            b.classList.add('on');
+            API.get('/app/emotion/history?hours=' + emoHours, { silent: true })
+              .then(function (d) { renderEmotion(d.points, emoHours); }, function () {});
+          });
+        });
+
+        var price = U.$('tokenPrice');
+        try {
+          var saved = localStorage.getItem('pet_token_price');
+          if (saved !== null) price.value = saved;
+        } catch (e) { /* 忽略 */ }
+        price.addEventListener('input', function () {
+          try { localStorage.setItem('pet_token_price', price.value); } catch (e) { /* 忽略 */ }
+          calcCost(Store.metricsTotal || 0);
+        });
+
+        U.$('repToday').addEventListener('click', function () { runReport('today', this); });
+        U.$('repWeek').addEventListener('click', function () { runReport('week', this); });
+        U.$('repSay').addEventListener('click', function () {
+          if (!lastReport) return;
+          Nav.mods.diary.say({ text: lastReport, tone: 'friendly' }, '让它把报告念出来了').catch(function () {});
+        });
+
+        U.qsa('[data-export]').forEach(function (b) {
+          b.addEventListener('click', function () {
+            location.href = '/app/export/' + b.getAttribute('data-export');
+          });
+        });
+      },
+      refresh: refresh
+    };
+  })();
+
+  /* ================================================================== *
+   *  页面 2 — 遥控（B3 方向 / B4 表情 / B5 朗读）
+   * ================================================================== */
+  Nav.mods.remote = (function () {
+
+    function control(body, okMsg) {
+      return API.post('/app/control', body, { timeout: 12000 }).then(function (res) {
+        U.toast(okMsg || '发出去了', 'ok');
+        Nav.mods.diary.refresh().catch(function () {});
+        return res;
+      });
+    }
+
+    return {
+      init: function () {
+        // B3 方向盘
+        var spd = U.$('spd'), dur = U.$('dur');
+        spd.addEventListener('input', function () { U.text('spdVal', Number(spd.value).toFixed(2)); });
+        U.qsa('.dpad button').forEach(function (b) {
+          b.addEventListener('click', function () {
+            var action = b.getAttribute('data-move');
+            var body = { action: action };
+            if (action !== 'stop') {
+              body.speed = Number(spd.value);
+              body.duration = Math.max(0.2, Number(dur.value) || 2);
+            }
+            control(body, (b.title || action) + ' ✔').catch(function (err) {
+              if (err && err.status === 403) U.toast('「可以在桌上跑」关着呢（日记页右栏）', 'err');
+            });
+          });
+        });
+
+        // B4 六表情
+        var grid = U.$('emoGrid');
+        grid.innerHTML = EXPRESSIONS.map(function (x) {
+          return '<button data-exp="' + x[0] + '" title="set_expression(' + x[0] + ')">' +
+                 '<span class="e">' + x[2] + '</span><span>' + x[1] + '</span></button>';
+        }).join('');
+        U.qsa('[data-exp]', grid).forEach(function (b) {
+          b.addEventListener('click', function () {
+            var type = b.getAttribute('data-exp');
+            var label = EXP_CN[type] || type;
+            // B4：POST /app/control {"action":"expression","type":"<key>"} → Pi 的 set_expression
+            API.post('/app/control', { action: 'expression', type: type }, { silent: true })
+              .then(function () {
+                U.toast('它换上了「' + label + '」的脸', 'ok');
+                Nav.mods.diary.refresh().catch(function () {});
+              }, function (err) {
+                if (err.cancelled) return;
+                if (err.status === 403) U.toast('这个动作被开关拦下了', 'err');
+                else U.toast('换脸失败：' + err.message, 'err');
+              });
+          });
+        });
+
+        // B5（遥控页的第二个入口）
+        U.$('sayBtn2').addEventListener('click', function () {
+          var t = U.$('sayText2').value.trim();
+          if (!t) { U.toast('先写一句想让它说的话', 'err'); return; }
+          Nav.mods.diary.say({ text: t, tone: U.$('sayTone2').value }, '已经让它念出来了')
+            .then(function () { U.$('sayText2').value = ''; }, function () {});
+        });
+      }
+    };
+  })();
+
+  /* ================================================================== *
+   *  页面 3 — 设置（C1 / C2 / C3 / B8，B1 在日记页右栏）
+   * ================================================================== */
+  Nav.mods.settings = (function () {
+    var painting = false;
+
+    /** 提交部分补丁；成功后用返回的 settings 重绘 */
+    function patch(body, okMsg) {
+      return API.post('/app/settings', body).then(function (res) {
+        if (res && res.settings) {
+          Store.settings = res.settings;
+          paint(res.settings);
+          renderHead(Store.state);
+        }
+        if (okMsg) U.toast(okMsg, 'ok');
+        return res;
+      }, function (err) {
+        load();      // 失败时回滚到服务器真值
+        throw err;
+      });
+    }
+
+    function paintPersonas(sel) {
+      var grid = U.$('personaGrid');
+      if (!grid) return;
+      var keys = Store.personas ? Object.keys(Store.personas) : Object.keys(PERSONA_META);
+      grid.innerHTML = keys.map(function (k) {
+        var meta = PERSONA_META[k] || { icon: '🎭', label: k, desc: '' };
+        var label = (Store.personas && Store.personas[k] && Store.personas[k].label) || meta.label;
+        return '<div class="persona' + (k === sel ? ' sel' : '') + '" data-persona="' + U.esc(k) + '">' +
+          '<div class="pe">' + meta.icon + '</div><b>' + U.esc(label) + '</b>' +
+          '<span>' + U.esc(meta.desc) + '</span></div>';
+      }).join('');
+      U.qsa('[data-persona]', grid).forEach(function (card) {
+        card.addEventListener('click', function () {
+          var key = card.getAttribute('data-persona');
+          patch({ persona: { preset: key } }, '它换了个性子：' + key).catch(function () {});
+        });
+      });
+    }
+
+    /** 每秒刷新勿扰剩余时间（不发请求） */
+    function tickDnd() {
+      var s = Store.settings || {};
+      var dnd = s.dnd || {};
+      var left = (dnd.until_ts || 0) - Date.now() / 1000;
+      var active = Store.state ? !!Store.state.dnd_active : left > 0;
+      var cancelBtn = U.$('dndCancel');
+      if (cancelBtn) cancelBtn.style.display = left > 0 ? '' : 'none';
+      var st = U.$('dndStatus');
+      if (st) {
+        if (left > 0) st.innerHTML = '<span class="brown-ink">😴 临时安静中，还剩 ' + U.dur(left) + '</span>';
+        else if (active) st.innerHTML = '<span class="brown-ink">😴 正处在定时安静的时段里</span>';
+        else st.textContent = '现在没有勿扰';
+      }
+      var chipD = U.$('chipDnd');
+      if (chipD && chipD.classList.contains('show')) {
+        U.text('dndLeft', left > 0 ? ' · 还剩 ' + U.dur(left) : '');
+      }
+    }
+
+    function paint(s) {
+      if (!s) return;
+      painting = true;
+      Store.settings = s;
+
+      // B1 三开关（渲染在日记页右栏）
+      U.qsa('[data-gate]').forEach(function (cb) {
+        var key = cb.getAttribute('data-gate');
+        cb.checked = !!s[key];
+        var box = U.$('gate-' + key);
+        if (box) box.classList.toggle('off', !s[key]);
+      });
+
+      // C1 阈值 + 冷却
+      var th = s.sit_thresholds_min || {};
+      ['gentle', 'firm', 'urgent'].forEach(function (k) {
+        var id = 'th' + k.charAt(0).toUpperCase() + k.slice(1);
+        var el = U.$(id);
+        if (el && th[k] !== undefined) { el.value = th[k]; U.text(id + 'Val', th[k] + ' 分钟'); }
+      });
+      var cd = U.$('cooldown');
+      if (cd && s.reminder_cooldown_min !== undefined) {
+        cd.value = s.reminder_cooldown_min;
+        U.text('cooldownVal', s.reminder_cooldown_min + ' 分钟');
+      }
+
+      // C2 勿扰
+      var dnd = s.dnd || {};
+      U.$('dndSched').checked = !!dnd.scheduled;
+      if (dnd.start) U.$('dndStart').value = dnd.start;
+      if (dnd.end) U.$('dndEnd').value = dnd.end;
+      tickDnd();
+
+      // C3 名字 + 人格
+      var persona = s.persona || {};
+      var nameInput = U.$('petNameInput');
+      if (nameInput && document.activeElement !== nameInput) nameInput.value = persona.pet_name || '';
+      paintPersonas(persona.preset);
+
+      // B8 音色 / 语速
+      var tts = s.tts || {};
+      var voiceInput = U.$('ttsVoice');
+      if (voiceInput && document.activeElement !== voiceInput) voiceInput.value = tts.voice || '';
+      var rate = U.$('ttsRate');
+      if (rate) {
+        var found = false;
+        U.qsa('option', rate).forEach(function (o) { if (o.value === (tts.rate || '')) found = true; });
+        rate.value = found ? (tts.rate || '') : '';
+      }
+
+      renderHead(Store.state);
+      painting = false;
+    }
+
+    function load() {
+      return API.get('/app/settings').then(function (data) {
+        if (data.personas) Store.personas = data.personas;
+        paint(data.settings);
+        return data;
+      });
+    }
+
+    function bindSlider(id, buildPatch, fmt) {
+      var el = U.$(id);
+      if (!el) return;
+      el.addEventListener('input', function () {
+        if (painting) return;
+        U.text(id + 'Val', fmt(el.value));
+      });
+      el.addEventListener('change', function () {          // 松手才提交
+        if (painting) return;
+        patch(buildPatch(), null).catch(function () {});
+      });
+    }
+
+    return {
+      init: function () {
+        function thPatch() {
+          return {
+            sit_thresholds_min: {
+              gentle: Number(U.$('thGentle').value),
+              firm: Number(U.$('thFirm').value),
+              urgent: Number(U.$('thUrgent').value)
+            }
+          };
+        }
+        var minFmt = function (v) { return v + ' 分钟'; };
+        bindSlider('thGentle', thPatch, minFmt);
+        bindSlider('thFirm', thPatch, minFmt);
+        bindSlider('thUrgent', thPatch, minFmt);
+        bindSlider('cooldown', function () {
+          return { reminder_cooldown_min: Number(U.$('cooldown').value) };
+        }, minFmt);
+
+        // C2 勿扰
+        U.$('dndSched').addEventListener('change', function () {
+          if (painting) return;
+          patch({ dnd: { scheduled: U.$('dndSched').checked } },
+                U.$('dndSched').checked ? '定时安静打开了' : '定时安静关掉了').catch(function () {});
+        });
+        ['dndStart', 'dndEnd'].forEach(function (id) {
+          U.$(id).addEventListener('change', function () {
+            if (painting) return;
+            var body = { dnd: {} };
+            body.dnd[id === 'dndStart' ? 'start' : 'end'] = U.$(id).value;
+            patch(body, '安静时段改好了').catch(function () {});
+          });
+        });
+        U.$('dndSnooze').addEventListener('click', function () {
+          patch({ dnd_snooze_min: 60 }, '好，我安静 1 小时').catch(function () {});
+        });
+        U.$('dndCancel').addEventListener('click', function () {
+          patch({ dnd_snooze_min: 0 }, '我醒过来了').catch(function () {});
+        });
+
+        // C3 名字
+        U.$('petNameInput').addEventListener('blur', function () {
+          if (painting) return;
+          var v = U.$('petNameInput').value.trim();
+          var cur = (Store.settings && Store.settings.persona && Store.settings.persona.pet_name) || '';
+          if (!v || v === cur) { U.$('petNameInput').value = cur; return; }
+          patch({ persona: { pet_name: v } }, '以后就叫它 ' + v + ' 了').catch(function () {});
+        });
+
+        // B8 音色 / 语速
+        U.$('ttsVoice').addEventListener('blur', function () {
+          if (painting) return;
+          var v = U.$('ttsVoice').value.trim();
+          var cur = (Store.settings && Store.settings.tts && Store.settings.tts.voice) || '';
+          if (v === cur) return;
+          patch({ tts: { voice: v } }, v ? '换了个嗓子' : '嗓子恢复默认').catch(function () {});
+        });
+        U.$('ttsRate').addEventListener('change', function () {
+          if (painting) return;
+          patch({ tts: { rate: U.$('ttsRate').value } }, '语速改好了').catch(function () {});
+        });
+
+        setInterval(tickDnd, 1000);
+      },
+
+      enter: function () { load().catch(function () {}); },
+      load: load,
+      paint: paint,
+      patch: patch
+    };
+  })();
+
+  /* ================================================================== *
+   *  页面 4 — 演示（E1 注入 / E3 一键演示 / E2 状态机）
+   * ================================================================== */
+  Nav.mods.demo = (function () {
+    var running = false, abort = false;
+
+    /* ---------- E1：模拟注入 ---------- */
+    function payload() {
+      return {
+        emotion: U.$('simEmotion').value,
+        confidence: Number(U.$('simConf').value),
+        face_detected: U.$('simFace').checked,
+        edge_danger: U.$('simEdge').checked,
+        obstacle_detected: U.$('simObs').checked,
+        current_app: U.$('simApp').value.trim() || 'unknown',
+        continuous_minutes: Number(U.$('simCont').value),
+        today_minutes: Number(U.$('simToday').value) || 0,
+        user_speaking: false
+      };
+    }
+
+    function showResult(res, ms, title) {
+      var action = (res && res.action) || {};
+      var args = '';
+      try { args = action.args ? JSON.stringify(action.args) : '{}'; } catch (e) { args = '{}'; }
+      var path = (res && res.decision && res.decision.path) || action.path || null;
+      U.fill('simResult',
+        '<div class="row" style="margin-bottom:9px">' +
+          '<span class="chip tiny warn">' + U.esc(title || '模拟') + '</span>' +
+          '<span class="hint mono spacer">' + U.thousand(ms) + ' ms</span></div>' +
+        '<div class="paper-code block">' + U.esc(action.tool || 'noop') + '(' + U.esc(args) + ')</div>' +
+        (action.result ? '<div class="note">💬 ' + U.esc(action.result) + '</div>' : '') +
+        (action.speak_text ? '<div class="note">🔊 ' + U.esc(action.speak_text) + '</div>' : '') +
+        (path ? '<div class="note mono">path: ' + U.esc(path.join(' → ')) + '</div>' : ''));
+    }
+
+    function simulate(body, title, btn) {
+      var t0 = Date.now();
+      if (btn) btn.disabled = true;
+      U.fill('simResult', '<div class="blank"><span class="ic spin">⏳</span>正在让它想一想…</div>');
+      return API.post('/app/simulate', body, { timeout: TIMEOUT_LLM })
+        .then(function (res) {
+          var ms = Date.now() - t0;
+          showResult(res, ms, title);
+          refreshFsm();
+          Nav.mods.diary.refresh().catch(function () {});
+          return res;
+        }, function (err) {
+          U.fill('simResult', U.blank('⛔', '注入失败：' + U.esc(err.message)));
+          throw err;
+        })
+        .then(function (v) { if (btn) btn.disabled = false; return v; },
+              function (e) { if (btn) btn.disabled = false; throw e; });
+    }
+
+    var SCENES = {
+      sad:   { title: '难过', body: { emotion: 'sad', confidence: 0.92, face_detected: true, current_app: 'Chrome', continuous_minutes: 20, today_minutes: 180 } },
+      sit:   { title: '久坐 95 分钟', body: { emotion: 'neutral', confidence: 0.7, face_detected: true, current_app: 'VSCode', continuous_minutes: 95, today_minutes: 300 } },
+      edge:  { title: '桌沿危险', body: { emotion: 'fear', confidence: 0.8, face_detected: true, edge_danger: true, current_app: 'VSCode', continuous_minutes: 30, today_minutes: 200 } },
+      happy: { title: '开心', body: { emotion: 'happy', confidence: 0.95, face_detected: true, current_app: 'Spotify', continuous_minutes: 10, today_minutes: 120 } }
+    };
+
+    /* ---------- E3：一键演示 ---------- */
+    var STEPS = [
+      { name: '① 打个招呼 · play_voice(welcome)', run: function () { return API.post('/app/say', { preset: 'welcome' }, { timeout: 15000 }); } },
+      { name: '② 久坐提醒 · simulate 95 分钟', run: function () { return simulate({ emotion: 'neutral', confidence: 0.7, face_detected: true, current_app: 'VSCode', continuous_minutes: 95, today_minutes: 300 }, '久坐提醒'); } },
+      { name: '③ 情绪安抚 · simulate sad 0.92', run: function () { return simulate({ emotion: 'sad', confidence: 0.92, face_detected: true, current_app: 'Chrome', continuous_minutes: 25, today_minutes: 320 }, '情绪安抚'); } },
+      { name: '④ 紧急停止 · simulate edge_danger', run: function () { return simulate({ emotion: 'fear', confidence: 0.85, face_detected: true, edge_danger: true, current_app: 'VSCode', continuous_minutes: 30, today_minutes: 330 }, '桌沿危险'); } }
+    ];
+
+    function paintSteps(states) {
+      U.fill('demoSteps', STEPS.map(function (s, i) {
+        var st = states[i] || '';
+        var txt = st === 'run' ? '进行中…' : (st === 'done' ? '✔ 完成' : (st === 'fail' ? '✘ 失败' : '待执行'));
+        return '<div class="step ' + st + '"><span class="n">' + (i + 1) + '</span>' +
+          '<span>' + U.esc(s.name) + '</span><span class="st">' + txt + '</span></div>';
+      }).join(''));
+    }
+
+    // 步间停顿。用单个 setTimeout 而不是短周期轮询：浏览器会把后台标签页的
+    // 短周期定时器节流到 ~1s/次，那样 2s 的停顿会被拉长到十几秒。
+    // 中断时直接 resolve，无需等待剩余时间。
+    var pendingSleep = null;
+
+    function sleep(ms) {
+      return new Promise(function (resolve) {
+        if (abort) { resolve(); return; }
+        var done = function () {
+          if (!pendingSleep) return;
+          clearTimeout(pendingSleep.timer);
+          pendingSleep = null;
+          resolve();
+        };
+        pendingSleep = { timer: setTimeout(done, ms), done: done };
+      });
+    }
+    function cancelSleep() { if (pendingSleep) pendingSleep.done(); }
+
+    function runDemo() {
+      if (running) return;
+      running = true; abort = false;
+      U.$('demoRun').disabled = true;
+      U.$('demoStop').disabled = false;
+      var states = ['', '', '', ''];
+      paintSteps(states);
+      U.$('demoBar').style.width = '0%';
+
+      var chain = Promise.resolve();
+      STEPS.forEach(function (step, i) {
+        chain = chain.then(function () {
+          if (abort) return null;
+          states[i] = 'run'; paintSteps(states);
+          U.text('demoStatus', '第 ' + (i + 1) + '/' + STEPS.length + ' 步');
+          return step.run().then(function () {
+            states[i] = 'done';
+          }, function () {
+            states[i] = 'fail';
+          }).then(function () {
+            paintSteps(states);
+            U.$('demoBar').style.width = ((i + 1) / STEPS.length * 100) + '%';
+            if (i < STEPS.length - 1 && !abort) return sleep(2000);
+          });
+        });
+      });
+
+      chain.then(function () {
+        running = false;
+        U.$('demoRun').disabled = false;
+        U.$('demoStop').disabled = true;
+        if (abort) {
+          U.text('demoStatus', '中断了');
+          U.toast('演示中断了', 'err');
+        } else {
+          U.text('demoStatus', '演完了');
+          U.toast('🎬 一口气演完了', 'ok');
+        }
+      });
+    }
+
+    /* ---------- E2：状态机（手账风格） ---------- */
+    function renderFsm(d) {
+      var path = (d && d.path) || [];
+      var tools = [];
+      path.forEach(function (n) {
+        if (n && n !== 'llm' && n !== 'START' && n !== 'END' && tools.indexOf(n) < 0) tools.push(n);
+      });
+      var hasDecision = !!d;
+      var usedTools = tools.length > 0;
+
+      var hotLlm = hasDecision ? ' hot' : '';
+      var hotTools = usedTools ? ' hot' : '';
+      var eStart = hasDecision ? ' hot' : '';
+      var eLoop = usedTools ? ' hot flow' : '';
+      var eEnd = hasDecision ? ' hot' : '';
+      var mk = function (on) { return 'url(#' + (on ? 'arH' : 'arG') + ')'; };
+
+      var toolLines = usedTools
+        ? tools.slice(0, 4).map(function (t, i) {
+            return '<text x="527" y="' + (128 + i * 17) + '" font-size="12" text-anchor="middle" ' +
+              'fill="#e07a5f" font-family="ui-monospace,Menlo,monospace">' + U.esc(t) + '</text>';
+          }).join('')
+        : '<text x="527" y="136" font-size="11" text-anchor="middle" fill="#a89c88" ' +
+          'font-family="ui-monospace,Menlo,monospace">play_voice / robot_speak / …</text>';
+
+      var inner =
+        '<defs>' +
+          '<marker id="arG" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto">' +
+            '<path d="M0,0 L7,3 L0,6 z" fill="#8a7f6d"/></marker>' +
+          '<marker id="arH" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto">' +
+            '<path d="M0,0 L7,3 L0,6 z" fill="#e07a5f"/></marker>' +
+        '</defs>' +
+
+        '<path class="fsm-edge' + eStart + '" d="M112,127 L188,127" marker-end="' + mk(hasDecision) + '"/>' +
+        '<path class="fsm-edge' + eLoop + '" d="M328,108 C368,80 386,80 414,98" marker-end="' + mk(usedTools) + '"/>' +
+        '<path class="fsm-edge' + eLoop + '" d="M414,158 C386,182 368,182 328,154" marker-end="' + mk(usedTools) + '"/>' +
+        '<path class="fsm-edge' + eEnd + '" d="M262,162 L262,236 L750,236 L750,158" marker-end="' + mk(hasDecision) + '"/>' +
+        '<text class="fsm-label" x="374" y="72" text-anchor="middle">有工具要调 → tools</text>' +
+        '<text class="fsm-label" x="374" y="200" text-anchor="middle">工具结果回灌 llm</text>' +
+        '<text class="fsm-label" x="506" y="252" text-anchor="middle">没有工具了 → END</text>' +
+
+        '<g class="fsm-node' + eStart + '">' +
+          '<rect x="24" y="104" width="88" height="46" rx="23" fill="#fffdf8" stroke="' +
+            (hasDecision ? '#e07a5f' : '#8a7f6d') + '" stroke-width="1.6" stroke-dasharray="5 4"/>' +
+          '<text x="68" y="133" text-anchor="middle" font-size="13" fill="#2f2a24">START</text></g>' +
+
+        '<g class="fsm-node' + hotLlm + '">' +
+          '<rect x="188" y="92" width="140" height="70" rx="14" fill="' + (hasDecision ? '#fdf3ee' : '#fffdf8') +
+            '" stroke="' + (hasDecision ? '#e07a5f' : '#8a7f6d') + '" stroke-width="1.6" stroke-dasharray="5 4"/>' +
+          '<text x="258" y="122" text-anchor="middle" font-size="16" fill="' +
+            (hasDecision ? '#e07a5f' : '#2f2a24') + '" font-family="ui-monospace,Menlo,monospace">llm</text>' +
+          '<text x="258" y="142" text-anchor="middle" font-size="11" fill="#8a7f6d">它在想</text></g>' +
+
+        '<g class="fsm-node' + hotTools + '">' +
+          '<rect x="414" y="80" width="226" height="96" rx="14" fill="' + (usedTools ? '#fdf3ee' : '#fffdf8') +
+            '" stroke="' + (usedTools ? '#e07a5f' : '#8a7f6d') + '" stroke-width="1.6" stroke-dasharray="5 4"/>' +
+          '<text x="527" y="106" text-anchor="middle" font-size="15" fill="' +
+            (usedTools ? '#e07a5f' : '#2f2a24') + '" font-family="ui-monospace,Menlo,monospace">tools</text>' +
+          toolLines + '</g>' +
+
+        '<g class="fsm-node' + eEnd + '">' +
+          '<rect x="706" y="104" width="88" height="46" rx="23" fill="#fffdf8" stroke="' +
+            (hasDecision ? '#e07a5f' : '#8a7f6d') + '" stroke-width="1.6" stroke-dasharray="5 4"/>' +
+          '<text x="750" y="133" text-anchor="middle" font-size="13" fill="#2f2a24">END</text></g>';
+
+      U.fill('fsmChart', U.svg('0 0 820 268', inner));
+
+      if (!hasDecision) {
+        U.text('fsmMeta', '还没有决策 — 先注入一次试试');
+      } else {
+        U.text('fsmMeta', U.clock(d.ts) + ' · ' + (d.tool || 'noop') + ' · ' +
+          U.thousand(d.latency_ms || 0) + 'ms · path=[' + (path.join(' → ') || 'llm') + ']');
+      }
+    }
+
+    function refreshFsm() {
+      return API.get('/app/decisions?limit=1', { silent: true }).then(function (d) {
+        var list = (d && d.decisions) || [];
+        renderFsm(list[0] || null);
+      }, function () {});
+    }
+
+    return {
+      init: function () {
+        U.$('simEmotion').innerHTML = EMO_ORDER.map(function (k) {
+          var m = EMO[k];
+          return '<option value="' + k + '"' + (k === 'sad' ? ' selected' : '') + '>' +
+                 m.e + ' ' + m.cn + ' (' + k + ')</option>';
+        }).join('');
+
+        var conf = U.$('simConf'), cont = U.$('simCont');
+        conf.addEventListener('input', function () { U.text('simConfVal', Number(conf.value).toFixed(2)); });
+        cont.addEventListener('input', function () { U.text('simContVal', cont.value + ' 分钟'); });
+
+        U.$('simRun').addEventListener('click', function () {
+          simulate(payload(), '手动注入', this).catch(function () {});
+        });
+
+        U.qsa('[data-scene]').forEach(function (b) {
+          b.addEventListener('click', function () {
+            var sc = SCENES[b.getAttribute('data-scene')];
+            if (!sc) return;
+            var body = {
+              emotion: 'neutral', confidence: 0.6, face_detected: true,
+              edge_danger: false, obstacle_detected: false,
+              current_app: 'unknown', continuous_minutes: 0, today_minutes: 0, user_speaking: false
+            };
+            Object.keys(sc.body).forEach(function (k) { body[k] = sc.body[k]; });
+            // 同步到面板控件，投屏时看得清参数
+            U.$('simEmotion').value = body.emotion;
+            U.$('simConf').value = body.confidence; U.text('simConfVal', Number(body.confidence).toFixed(2));
+            U.$('simFace').checked = !!body.face_detected;
+            U.$('simEdge').checked = !!body.edge_danger;
+            U.$('simObs').checked = !!body.obstacle_detected;
+            U.$('simApp').value = body.current_app;
+            U.$('simCont').value = body.continuous_minutes; U.text('simContVal', body.continuous_minutes + ' 分钟');
+            U.$('simToday').value = body.today_minutes;
+            simulate(body, sc.title, b).catch(function () {});
+          });
+        });
+
+        paintSteps(['', '', '', '']);
+        U.$('demoRun').addEventListener('click', runDemo);
+        U.$('demoStop').addEventListener('click', function () {
+          abort = true;
+          cancelSleep();                 // 立刻结束步间停顿
+          U.text('demoStatus', '正在中断…');
+        });
+
+        renderFsm(null);
+      },
+      enter: function () { refreshFsm(); },
+      paintLatest: function (list) { renderFsm((list && list[0]) || null); }
+    };
+  })();
+
+  /* ================================================================== *
+   *  页面 5 — 系统（A1 连线快照 / A6 自检 / A7 日志）
+   * ================================================================== */
+  Nav.mods.system = (function () {
+    var paused = false;
+    var CN = { pi: '树莓派', llm: '大模型', tts: '语音合成', env: '环境变量' };
+
+    function yn(v, okTxt, badTxt) {
+      return v ? '<span class="ok-ink">' + okTxt + '</span>' : '<span class="red-ink">' + badTxt + '</span>';
+    }
+
+    function paintState(st) {
+      U.fill('sysPi', yn(st.pi_online, '醒着 ' + U.age(st.pi_age_s), '睡着了'));
+      U.fill('sysPc', yn(st.pc_online, '在线 ' + U.age(st.pc_age_s), '离线'));
+      U.fill('sysLlm', (st.llm && st.llm.ok) ? '<span class="ok-ink">清醒</span>'
+        : (st.llm && st.llm.last_error ? '<span class="red-ink">迷糊</span>' : '<span class="hint">还没调用</span>'));
+
+      var robot = (st.fusion && st.fusion.robot) || null;
+      U.fill('sysEdge', robot
+        ? (robot.edge_danger ? '<span class="red-ink">⚠ 危险</span>' : '<span class="ok-ink">✓ 安全</span>') : '--');
+      U.fill('sysObs', robot
+        ? (robot.obstacle_detected ? '<span class="brown-ink">▲ 有障碍</span>' : '<span class="ok-ink">✓ 通畅</span>') : '--');
+      U.text('sysDist', robot && robot.safe_distance_cm !== null && robot.safe_distance_cm !== undefined
+        ? Number(robot.safe_distance_cm).toFixed(1) + ' cm' : '--');
+
+      var g = st.gates || {};
+      U.fill('sysCam', yn(g.camera, '开着', '关着'));
+      U.fill('sysVoice', yn(g.voice, '开着', '关着'));
+      U.fill('sysMove', yn(g.move, '开着', '关着'));
+      U.fill('sysDnd', st.dnd_active
+        ? '<span class="brown-ink">😴 安静中</span>' : '<span class="ok-ink">正常响应</span>');
+      U.text('sysTs', U.clock(st.ts));
+    }
+
+    function renderHealth(checks) {
+      if (!checks || !checks.length) { U.fill('healthBox', U.blank('🩺', '没返回检查项')); return; }
+      U.fill('healthBox', '<div class="col">' + checks.map(function (c) {
+        return '<div class="hc ' + (c.ok ? 'ok' : 'bad') + '">' +
+          '<span class="ico">' + (c.ok ? '✅' : '❌') + '</span>' +
+          '<span class="nm">' + U.esc(c.name) + '</span>' +
+          '<span class="de">' + U.esc(CN[c.name] || '') + (CN[c.name] ? ' · ' : '') + U.esc(c.detail || '') + '</span>' +
+          '<span class="ms">' + (c.latency_ms !== undefined && c.latency_ms !== null
+            ? U.thousand(c.latency_ms) + 'ms' : '') + '</span>' +
+        '</div>';
+      }).join('') + '</div>');
+    }
+
+    function runHealth() {
+      var btn = U.$('healthRun');
+      btn.disabled = true;
+      btn.innerHTML = '<span class="spin">⏳</span> 检查中…';
+      U.fill('healthBox', '<div class="blank"><span class="ic spin">⏳</span>正在检查 Pi / LLM / TTS / 环境…</div>');
+      API.post('/app/health/run', {}, { timeout: 30000 })
+        .then(function (res) {
+          renderHealth(res.checks);
+          var bad = (res.checks || []).filter(function (c) { return !c.ok; }).length;
+          U.toast(bad ? bad + ' 项没通过' : '全身上下都正常', bad ? 'err' : 'ok');
+        }, function (err) {
+          U.fill('healthBox', U.blank('⛔', '自检失败：' + U.esc(err.message)));
+        })
+        .then(function () { btn.disabled = false; btn.innerHTML = '▶ 运行自检'; });
+    }
+
+    function levelOf(line) {
+      if (/\bERROR\b|\bCRITICAL\b|Traceback/.test(line)) return 'err';
+      if (/\bWARNING\b|\bWARN\b/.test(line)) return 'warn';
+      return 'info';
+    }
+
+    function refreshLogs() {
+      if (paused) return Promise.resolve();
+      return API.get('/app/logs?limit=200', { silent: true }).then(function (d) {
+        var lines = (d && d.lines) || [];
+        var box = U.$('logBox');
+        if (!box) return;
+        var atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+        box.innerHTML = lines.length
+          ? lines.map(function (l) {
+              return '<div class="logline ' + levelOf(l) + '">' + U.esc(l) + '</div>';
+            }).join('')
+          : '<div class="blank">暂无日志</div>';
+        U.text('logMeta', lines.length + ' 行 · ' + U.clock(Date.now() / 1000));
+        if (atBottom) box.scrollTop = box.scrollHeight;
+      }, function () {});
+    }
+
+    return {
+      init: function () {
+        U.$('healthRun').addEventListener('click', runHealth);
+        U.$('logPause').addEventListener('click', function () {
+          paused = !paused;
+          this.innerHTML = paused ? '▶ 继续' : '⏸ 暂停';
+          this.classList.toggle('on', paused);
+          U.toast(paused ? '日志停在这儿了' : '日志接着刷');
+        });
+        U.$('logBottom').addEventListener('click', function () {
+          var box = U.$('logBox');
+          if (box) box.scrollTop = box.scrollHeight;
+        });
+      },
+      paintState: paintState,
+      refresh: refreshLogs
+    };
+  })();
+
+  /* ------------------------------------------------------------------ *
+   *  轮询任务注册
+   *  规则：只有当前页用得到的接口才轮询；页面隐藏时全停。
+   *  例外：/app/state 供头部胶囊与勿扰徽标使用（常驻可见），
+   *        在其他页仍以 10s 低频刷新，避免胶囊变成假数据。
+   * ------------------------------------------------------------------ */
+  function registerJobs() {
+    Poller.add('state',
+      function (page) { return (page === 'diary' || page === 'system') ? POLL_FAST : POLL_IDLE; },
+      function () {
+        return API.get('/app/state', { silent: true }).then(function (st) {
+          Store.state = st;
+          if (st.settings) Store.settings = st.settings;
+          renderHead(st);
+          Nav.mods.diary.paintState(st);
+          Nav.mods.system.paintState(st);
+        });
+      });
+
+    Poller.add('decisions',
+      function (page) { return (page === 'diary' || page === 'demo') ? POLL_FAST : null; },
+      function () { return Nav.mods.diary.refresh(); });
+
+    Poller.add('data',
+      function (page) { return page === 'data' ? POLL_SLOW : null; },
+      function () { return Nav.mods.data.refresh(); });
+
+    Poller.add('logs',
+      function (page) { return page === 'system' ? POLL_LOG : null; },
+      function () { return Nav.mods.system.refresh(); });
+  }
+
+  /* ------------------------------------------------------------------ *
+   *  快捷键：1–6 切页（1 日记 / 2 数据 / 3 遥控 / 4 设置 / 5 演示 / 6 系统）
+   *  输入框内不触发，Esc 关弹窗；方便投屏演示
+   * ------------------------------------------------------------------ */
+  function initHotkeys() {
+    var order = ['diary', 'data', 'remote', 'settings', 'demo', 'system'];
+    document.addEventListener('keydown', function (ev) {
+      var t = ev.target || {};
+      var tag = (t.tagName || '').toUpperCase();
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || ev.metaKey || ev.ctrlKey || ev.altKey) return;
+      if (ev.key === 'Escape') {
+        Secret.close(false);
+        U.$('chatModal').classList.remove('show');
+        return;
+      }
+      var n = parseInt(ev.key, 10);
+      if (n >= 1 && n <= order.length) Nav.go(order[n - 1]);
+    });
+  }
+
+  /* ------------------------------------------------------------------ *
+   *  启动
+   * ------------------------------------------------------------------ */
+  function boot() {
+    Secret.init();
+    Nav.init();
+    initHotkeys();
+    registerJobs();
+    Poller.start();
+
+    // 首屏：settings 先到位（名字 / 人格 / 阈值 / 三开关），再由 state 轮询接管
+    Nav.mods.settings.load().catch(function () { /* 头部会退化为默认名 */ });
+
+    var hash = (location.hash || '').replace('#', '');
+    Nav.go(hash === 'diary' || Nav.mods[hash] ? hash : 'diary');
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot);
+  } else {
+    boot();
+  }
+
+})();
+</script>
+</body>
+</html>

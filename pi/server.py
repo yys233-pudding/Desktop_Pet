@@ -25,6 +25,7 @@ Audio dependency installation (on Raspberry Pi OS):
 import asyncio
 import logging
 import os
+import re
 import subprocess
 import tempfile
 import threading
@@ -65,13 +66,31 @@ async def auth_middleware(request: Request, call_next):
 
 
 # ── Request Models (enum validation + parameter bounds) ─────────────────────
+
+# B8: rate must be empty or a signed percentage like +10% / -20% (mirrors
+# pc/console_state.py's _RATE_RE, which is the same contract on the PC side).
+_RATE_RE = re.compile(r"^[+-]\d{1,3}%$")
+
+
 class SpeakRequest(BaseModel):
     text: str
     tone: Literal["normal", "friendly", "warning"] = "normal"
+    voice: str = ""  # B8: edge-tts voice name override, e.g. "zh-CN-XiaoxiaoNeural"
+    rate: str = ""   # B8: edge-tts/espeak-ng speed override, e.g. "+10%" / "-20%"
 
     def __init__(self, **data):
         if "text" in data:
             data["text"] = str(data["text"]).strip()[:500]  # Truncate to prevent injection
+        if "voice" in data:
+            data["voice"] = str(data["voice"]).strip()[:60]  # Truncate; any name is passed through as-is
+        if "rate" in data:
+            rate = str(data["rate"]).strip()
+            if rate and not _RATE_RE.match(rate):
+                # Older/other PC versions may send odd values; be lenient and drop them
+                # silently instead of failing the whole request (unlike the strict PC-side
+                # settings validator, which rejects bad input outright).
+                rate = ""
+            data["rate"] = rate
         super().__init__(**data)
 
 class MoveRequest(BaseModel):
@@ -111,36 +130,49 @@ def health_check():
 _ESPEAK_RATE = {"normal": 150, "friendly": 130, "warning": 175}
 
 
-def _speak_espeak(text: str, tone: str = "normal") -> None:
-    """Synthesize and play locally with espeak-ng (offline, most reliable)"""
-    rate = _ESPEAK_RATE.get(tone, 150)
+def _speak_espeak(text: str, tone: str = "normal", rate: str = "") -> None:
+    """Synthesize and play locally with espeak-ng (offline, most reliable).
+
+    espeak-ng has no equivalent of edge-tts named voices, so `voice` is not
+    accepted here (the caller ignores it for this path). `rate`, if given, is
+    a signed percentage (already validated by SpeakRequest) applied on top of
+    the tone's base speed, e.g. "+10%" on a 150wpm base → 165wpm.
+    """
+    base_speed = _ESPEAK_RATE.get(tone, 150)
+    speed = base_speed
+    if rate:
+        pct = int(rate[:-1])  # strip trailing '%'; sign is preserved
+        speed = max(1, round(base_speed * (1 + pct / 100)))
     # -v zh    → Chinese voice
     # -s <rate> → speed (words per minute)
     # -a 180   → volume (0-200)
     result = subprocess.run(
-        ["espeak-ng", "-v", "zh", "-s", str(rate), "-a", "180", text],
+        ["espeak-ng", "-v", "zh", "-s", str(speed), "-a", "180", text],
         capture_output=True,
     )
     if result.returncode != 0:
         raise RuntimeError(f"espeak-ng failed: {result.stderr.decode()}")
 
 
-async def _speak_edge_async(text: str, tone: str = "normal") -> None:
+async def _speak_edge_async(text: str, tone: str = "normal", voice: str = "", rate: str = "") -> None:
     """Cloud synthesis with edge-tts → sox adds cute robot sound effect → play"""
     import edge_tts  # Import only when needed
 
     # Simulate Rocky's voice from "Project Hail Mary": neutral + chord resonance + synthetic texture
     # Yunxi (male voice) as base, rely on sox pitch-shifting for neutralization + chorus for chord layering
-    voice = os.getenv("TTS_VOICE", "zh-CN-YunxiNeural")
+    # B8: an explicit `voice` from the request overrides the env/default; empty keeps prior behavior.
+    voice = voice or os.getenv("TTS_VOICE", "zh-CN-YunxiNeural")
     # Slow and steady speech rate (Rocky speaks calmly)
     rate_map = {"normal": "-8%", "friendly": "-10%", "warning": "+2%"}
     vol_map  = {"normal": "+0%", "friendly": "+0%",  "warning": "+15%"}
     pitch_map = {"normal": "+0Hz", "friendly": "+0Hz", "warning": "+0Hz"}
+    # B8: an explicit `rate` from the request overrides the tone-based default; empty keeps prior behavior.
+    rate = rate or rate_map.get(tone, "+8%")
 
     communicate = edge_tts.Communicate(
         text=text,
         voice=voice,
-        rate=rate_map.get(tone, "+8%"),
+        rate=rate,
         volume=vol_map.get(tone, "+0%"),
         pitch=pitch_map.get(tone, "+15Hz"),
     )
@@ -197,7 +229,7 @@ async def _speak_edge_async(text: str, tone: str = "normal") -> None:
                 pass
 
 
-def _tts(text: str, tone: str = "normal") -> dict:
+def _tts(text: str, tone: str = "normal", voice: str = "", rate: str = "") -> dict:
     """
     TTS dispatch function (explicit dependency injection strategy):
     1. Try edge-tts first (better Chinese quality, needs network + mpg123)
@@ -209,7 +241,7 @@ def _tts(text: str, tone: str = "normal") -> dict:
         result = subprocess.run(["which", "mpg123"], capture_output=True)
         if result.returncode == 0:
             # edge-tts is async; use asyncio.run() in sync route
-            asyncio.run(_speak_edge_async(text, tone))
+            asyncio.run(_speak_edge_async(text, tone, voice, rate))
             logger.info("[TTS] Played successfully with edge-tts")
             return {"status": "success", "engine": "edge-tts"}
     except ImportError:
@@ -217,9 +249,9 @@ def _tts(text: str, tone: str = "normal") -> dict:
     except Exception as e:
         logger.warning("[TTS] edge-tts failed (%s), falling back to espeak-ng", e)
 
-    # Option B: espeak-ng
+    # Option B: espeak-ng (voice is ignored here; see _speak_espeak docstring)
     try:
-        _speak_espeak(text, tone)
+        _speak_espeak(text, tone, rate)
         logger.info("[TTS] Played successfully with espeak-ng")
         return {"status": "success", "engine": "espeak-ng"}
     except FileNotFoundError:
@@ -240,7 +272,7 @@ _speak_lock = threading.Lock()
 def handle_speak(req: SpeakRequest):
     logger.info(f"🔊 Speaking [{req.tone}]: {req.text}")
     with _speak_lock:
-        result = _tts(req.text, req.tone)
+        result = _tts(req.text, req.tone, req.voice, req.rate)
     return {"action": "speak", **result}
 
 @app.post("/move")
