@@ -38,6 +38,8 @@ from pydantic import BaseModel
 from typing import Literal
 
 from comm.auth import verify_secret, SECRET_HEADER
+from comm.expressions import ExpressionName
+from pi import expression_display
 
 # ── Logging Configuration ───────────────────────────────────────────────────
 logging.basicConfig(
@@ -109,7 +111,7 @@ class StopRequest(BaseModel):
     emergency: bool = False
 
 class ExpressionRequest(BaseModel):
-    type: Literal["happy", "sad", "angry", "neutral", "tired", "warning"] = "neutral"
+    type: ExpressionName
 
 class WarnRequest(BaseModel):
     level: Literal["low", "medium", "high"] = "low"
@@ -267,6 +269,10 @@ def _tts(text: str, tone: str = "normal", voice: str = "", rate: str = "") -> di
 # queue up instead of talking over each other
 _speak_lock = threading.Lock()
 
+# FastAPI runs synchronous routes in a thread pool. Keep complete framebuffer
+# writes serialized so concurrent expression requests cannot interleave frames.
+_expression_lock = threading.Lock()
+
 
 @app.post("/speak")
 def handle_speak(req: SpeakRequest):
@@ -290,8 +296,20 @@ def handle_stop(req: StopRequest):
 @app.post("/set_expression")
 def handle_expression(req: ExpressionRequest):
     logger.info(f"😀 Setting expression: {req.type}")
-    # TODO: Control Pi screen (LCD/OLED/HDMI output) to switch expression image here
-    return {"status": "success", "action": "set_expression"}
+    try:
+        with _expression_lock:
+            expression_display.display_expression(req.type)
+    except expression_display.DisplayError as exc:
+        logger.exception("Failed to display expression %s", req.type)
+        raise HTTPException(
+            status_code=503,
+            detail=f"Expression display unavailable: {exc}",
+        ) from exc
+    return {
+        "status": "success",
+        "action": "set_expression",
+        "type": req.type,
+    }
 
 @app.post("/warn")
 def handle_warn(req: WarnRequest):

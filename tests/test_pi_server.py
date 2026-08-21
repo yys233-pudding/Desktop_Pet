@@ -1,6 +1,7 @@
 import pytest
 from fastapi.testclient import TestClient
 from pi.server import app, SpeakRequest
+from pi import expression_display
 from comm.auth import get_secret_headers
 
 # All POST endpoints require the X-Pet-Secret header (see auth middleware)
@@ -90,10 +91,52 @@ def test_stop():
     assert response.status_code == 200
     assert response.json()["status"] == "success"
 
-def test_set_expression():
-    response = client.post("/set_expression", json={"type": "happy"})
+@pytest.mark.parametrize(
+    "expression",
+    ("happy", "sad", "angry", "neutral", "tired", "warning"),
+)
+def test_set_expression(expression, monkeypatch):
+    displayed = []
+    monkeypatch.setattr(expression_display, "display_expression", displayed.append)
+
+    response = client.post("/set_expression", json={"type": expression})
+
     assert response.status_code == 200
-    assert response.json()["status"] == "success"
+    assert response.json() == {
+        "status": "success",
+        "action": "set_expression",
+        "type": expression,
+    }
+    assert displayed == [expression]
+
+def test_set_expression_rejects_unknown_type_without_display(monkeypatch):
+    displayed = []
+    monkeypatch.setattr(expression_display, "display_expression", displayed.append)
+
+    response = client.post("/set_expression", json={"type": "confused"})
+
+    assert response.status_code == 422
+    assert displayed == []
+
+def test_set_expression_requires_type(monkeypatch):
+    displayed = []
+    monkeypatch.setattr(expression_display, "display_expression", displayed.append)
+
+    response = client.post("/set_expression", json={})
+
+    assert response.status_code == 422
+    assert displayed == []
+
+def test_set_expression_returns_503_when_display_fails(monkeypatch):
+    def fail_display(_expression):
+        raise expression_display.DisplayError("framebuffer unavailable")
+
+    monkeypatch.setattr(expression_display, "display_expression", fail_display)
+
+    response = client.post("/set_expression", json={"type": "happy"})
+
+    assert response.status_code == 503
+    assert "framebuffer unavailable" in response.json()["detail"]
 
 def test_warn():
     response = client.post("/warn", json={"level": "high"})

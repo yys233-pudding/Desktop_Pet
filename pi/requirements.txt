@@ -6,3 +6,4 @@ requests
 python-dotenv
 sounddevice
 numpy
+Pillow>=10.0.0

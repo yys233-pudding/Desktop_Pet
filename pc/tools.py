@@ -19,6 +19,7 @@ from dotenv import load_dotenv
 from langchain_core.tools import tool
 
 from comm.auth import get_secret_headers
+from comm.expressions import EXPRESSION_NAMES, ExpressionName
 from pc import console_state
 
 load_dotenv()
@@ -134,27 +135,25 @@ def noop() -> str:
 # ── Hardware Tools (connected to Pi's HTTP interface; other groups can modify pi_server function body) ──
 
 @tool
-def set_expression(type: str) -> str:
-    """Automatically switch the expression image on the Raspberry Pi's screen
+def set_expression(type: ExpressionName) -> str:
+    """Automatically switch the expression on the Raspberry Pi's screen
     based on the user's PC usage state (screen time, detected emotion, etc.).
 
-    Sends an HTTP POST to the Pi server, which renders the corresponding
-    expression PNG on the attached screen via related driver.
+    Sends an HTTP POST to the Pi server, which renders one large centered emoji
+    and writes it to the attached screen's framebuffer.
 
     WHEN TO USE:
-    - Triggered by sensor fusion state, NOT by user voice command.
     - continuous_time > 1800 (30 min sitting) → concerned / warning expression.
     - continuous_time > 3600 (60 min) → tired / urging expression.
     - emotion detected as "sad" / "stressed" → comforting expression.
     - emotion detected as "happy" → cheerful expression.
-    - Paired with play_voice for combined voice + facial response.
 
     PARAMETERS:
     - type: expression name. One of: "happy" | "sad" | "angry" | "neutral" | "tired" | "warning"
     """
-    allowed = {"happy", "sad", "angry", "neutral", "tired", "warning"}
-    if type not in allowed:
-        return f"FAILED: invalid expression '{type}', must be one of {allowed}"
+    if type not in EXPRESSION_NAMES:
+        allowed = ", ".join(sorted(EXPRESSION_NAMES))
+        return f"FAILED: invalid expression '{type}', must be one of: {allowed}"
     ok, msg = _post("/set_expression", {"type": type})
     return f"expression set to {type}" if ok else f"FAILED: {msg}"
 
