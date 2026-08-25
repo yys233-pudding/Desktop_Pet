@@ -47,7 +47,10 @@ def main():
     )
     parser.add_argument(
         "--server",
-        default=os.getenv("PC_BASE_URL", "http://localhost:8001"),
+        # Local adapter: same machine as pc/server.py, so localhost by default.
+        # PC_BASE_URL in .env is the Pi-facing address (this machine's LAN IP)
+        # and must not be reused here.
+        default=os.getenv("PC_CLIENT_BASE_URL", "http://localhost:8001"),
         help="PC Server base URL",
     )
     parser.add_argument(
