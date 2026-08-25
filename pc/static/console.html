@@ -623,10 +623,9 @@ footer .sep{margin:0 7px;opacity:.6}
                 <div class="ring-in"><span class="ring-num" id="sitMin">--</span><span class="ring-unit">分钟</span></div>
               </div>
               <div class="sit-txt">
-                <b id="sitLead">还没开始陪他</b><br>
-                <span id="sitApp">应用：--</span><br>
+                <b id="sitLead">今天一共 -- 分钟</b><br>
+                <span id="sitApp">当前应用：-- · 已使用 -- 分钟</span><br>
                 <span id="sitTh">提醒点：-- / -- / -- 分钟</span><br>
-                今天一共 <b class="clay" id="sitToday">--</b>
               </div>
             </div>
             <div class="sit-foot" id="sitFoot">
@@ -1765,20 +1764,18 @@ footer .sep{margin:0 7px;opacity:.6}
         var contMin = Math.round((Number(usage.continuous_time) || 0) / 60);
         var app = usage.current_app || 'unknown';
         var todayMin = Math.round((Number(usage.today_total) || 0) / 60);
-        U.text('sitMin', contMin);
-        U.text('sitApp', '应用：' + app);
-        U.text('sitToday', todayMin + ' 分钟');
-        U.text('sitLead', contMin >= (th.urgent || 90)
-          ? '他坐太久了，我快忍不住了'
-          : (contMin >= (th.firm || 60) ? '陪他连着坐了 ' + contMin + ' 分钟' : '陪他坐了 ' + contMin + ' 分钟'));
+        U.text('sitMin', todayMin);
+        U.text('sitApp', '当前应用：' + app + ' · 已使用 ' + contMin + ' 分钟');
+        U.text('sitLead', '今天一共 ' + todayMin + ' 分钟');
+        // Keep reminder progress based on uninterrupted use, while the centre
+        // number and headline show the requested all-day total.
         var pct = contMin / Math.max(1, th.urgent || 90);
         U.ring(U.$('sitRing'), pct,
           contMin >= (th.urgent || 90) ? '#d64545' : (contMin >= (th.firm || 60) ? '#a0522d' : '#e07a5f'));
       } else {
         U.text('sitMin', '--');
-        U.text('sitApp', '应用：--');
-        U.text('sitToday', '--');
-        U.text('sitLead', '还没开始陪他');
+        U.text('sitApp', '当前应用：-- · 已使用 -- 分钟');
+        U.text('sitLead', '今天一共 -- 分钟');
         U.ring(U.$('sitRing'), 0);
       }
 
