@@ -39,6 +39,7 @@ from typing import Literal
 
 from comm.auth import verify_secret, SECRET_HEADER
 from comm.expressions import ExpressionName
+from motion import motor_serial
 from pi import expression_display
 
 # ── Logging Configuration ───────────────────────────────────────────────────
@@ -284,14 +285,40 @@ def handle_speak(req: SpeakRequest):
 @app.post("/move")
 def handle_move(req: MoveRequest):
     logger.info(f"🤖 Moving: direction={req.direction}, duration={req.duration}s, speed={req.speed}")
-    # TODO: Call Pi motor driver GPIO control code here
-    return {"status": "success", "action": "move"}
+    try:
+        acknowledgement = motor_serial.move(req.direction, req.duration, req.speed)
+    except motor_serial.MotorSerialError as exc:
+        logger.error("ESP32 move command failed: %s", exc)
+        raise HTTPException(
+            status_code=503,
+            detail=f"ESP32 motor controller unavailable: {exc}",
+        ) from exc
+    return {
+        "status": "success",
+        "action": "move",
+        "direction": req.direction,
+        "duration": req.duration,
+        "speed": req.speed,
+        "esp32": acknowledgement,
+    }
 
 @app.post("/stop")
 def handle_stop(req: StopRequest):
     logger.info(f"⏹ Stopping: emergency={req.emergency}")
-    # TODO: Call motor brake/stop logic here
-    return {"status": "success", "action": "stop"}
+    try:
+        acknowledgement = motor_serial.stop(req.emergency)
+    except motor_serial.MotorSerialError as exc:
+        logger.error("ESP32 stop command failed: %s", exc)
+        raise HTTPException(
+            status_code=503,
+            detail=f"ESP32 motor controller unavailable: {exc}",
+        ) from exc
+    return {
+        "status": "success",
+        "action": "stop",
+        "emergency": req.emergency,
+        "esp32": acknowledgement,
+    }
 
 @app.post("/set_expression")
 def handle_expression(req: ExpressionRequest):

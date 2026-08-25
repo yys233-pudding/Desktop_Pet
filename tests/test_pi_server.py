@@ -1,6 +1,7 @@
 import pytest
 from fastapi.testclient import TestClient
 from pi.server import app, SpeakRequest
+from motion import motor_serial
 from pi import expression_display
 from comm.auth import get_secret_headers
 
@@ -81,15 +82,64 @@ def test_speak_request_sanitizes_voice_and_rate():
     assert req_legacy.voice == ""
     assert req_legacy.rate == ""
 
-def test_move():
+def test_move(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        motor_serial,
+        "move",
+        lambda direction, duration, speed: (
+            calls.append((direction, duration, speed)) or "OK MOVE forward 128 1000"
+        ),
+    )
     response = client.post("/move", json={"direction": "forward", "duration": 1.0, "speed": 0.5})
     assert response.status_code == 200
-    assert response.json()["status"] == "success"
+    assert response.json() == {
+        "status": "success",
+        "action": "move",
+        "direction": "forward",
+        "duration": 1.0,
+        "speed": 0.5,
+        "esp32": "OK MOVE forward 128 1000",
+    }
+    assert calls == [("forward", 1.0, 0.5)]
 
-def test_stop():
+def test_stop(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        motor_serial,
+        "stop",
+        lambda emergency=False: calls.append(emergency) or "OK STOP 1",
+    )
     response = client.post("/stop", json={"emergency": True})
     assert response.status_code == 200
-    assert response.json()["status"] == "success"
+    assert response.json() == {
+        "status": "success",
+        "action": "stop",
+        "emergency": True,
+        "esp32": "OK STOP 1",
+    }
+    assert calls == [True]
+
+def test_move_returns_503_when_esp32_is_unavailable(monkeypatch):
+    def fail_move(*_args):
+        raise motor_serial.MotorSerialError("serial port not found")
+
+    monkeypatch.setattr(motor_serial, "move", fail_move)
+    response = client.post(
+        "/move",
+        json={"direction": "left", "duration": 1.0, "speed": 0.5},
+    )
+    assert response.status_code == 503
+    assert "serial port not found" in response.json()["detail"]
+
+def test_stop_returns_503_when_esp32_is_unavailable(monkeypatch):
+    def fail_stop(*_args):
+        raise motor_serial.MotorSerialError("serial port not found")
+
+    monkeypatch.setattr(motor_serial, "stop", fail_stop)
+    response = client.post("/stop", json={"emergency": True})
+    assert response.status_code == 503
+    assert "serial port not found" in response.json()["detail"]
 
 @pytest.mark.parametrize(
     "expression",
