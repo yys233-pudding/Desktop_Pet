@@ -23,11 +23,8 @@ import tempfile
 logger = logging.getLogger(__name__)
 
 # ── Voice Configuration ─────────────────────────────────────────────────────
-# edge-tts Chinese voice options:
-#   zh-CN-XiaoxiaoNeural  — Female, gentle and natural (recommended)
-#   zh-CN-YunxiNeural     — Male, clear and steady
-#   zh-CN-XiaoyiNeural    — Female, lively and cute
-EDGE_TTS_VOICE = os.getenv("TTS_VOICE", "zh-CN-XiaoxiaoNeural")
+# English voice; override with another English edge-tts voice if desired.
+EDGE_TTS_VOICE = os.getenv("TTS_VOICE", "en-US-GuyNeural")
 
 # tone → speed and volume mapping
 TONE_SETTINGS = {

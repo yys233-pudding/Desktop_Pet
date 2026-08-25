@@ -747,6 +747,7 @@ async def voice_command(request: Request):
         "code": 200,
         "msg": "Chat complete",
         "speak_text": speak_text,
+        "dialogue_ended": bool(action.get("dialogue_ended", True)),
         "action": action,
     })
 
@@ -775,6 +776,7 @@ async def transcribe_audio(request: Request):
     if not audio_b64:
         return JSONResponse(status_code=400, content={"code": 400, "msg": "audio must not be empty"})
 
+    tmp_path = None
     try:
         # base64 → WAV bytes (Pi sends complete WAV with header)
         audio_bytes = base64.b64decode(audio_b64)
@@ -785,16 +787,17 @@ async def transcribe_audio(request: Request):
             f.write(audio_bytes)
 
         # Whisper recognition
-        from voice.stt import _load_model
+        from voice.stt import STT_INITIAL_PROMPT, STT_LANGUAGE, _load_model
         model = _load_model()
-        result = model.transcribe(tmp_path, language="zh", fp16=False)
+        options = {
+            "language": STT_LANGUAGE,
+            "fp16": False,
+            "condition_on_previous_text": False,
+        }
+        if STT_INITIAL_PROMPT:
+            options["initial_prompt"] = STT_INITIAL_PROMPT
+        result = model.transcribe(tmp_path, **options)
         text = result["text"].strip()
-
-        # Cleanup
-        try:
-            os.unlink(tmp_path)
-        except OSError:
-            pass
 
         logger.info("[Server] STT recognized: %s", text)
         return JSONResponse(content={"code": 200, "text": text})
@@ -802,6 +805,12 @@ async def transcribe_audio(request: Request):
     except Exception as e:
         logger.error("[Server] STT failed: %s", e, exc_info=True)
         return JSONResponse(status_code=500, content={"code": 500, "msg": f"STT failed: {e}"})
+    finally:
+        if tmp_path:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
 
 
 # ── Load chat history at startup ───────────────────────────────────────────

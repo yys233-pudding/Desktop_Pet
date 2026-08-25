@@ -53,6 +53,7 @@ from langgraph.graph.message import add_messages
 from pc import console_state
 from pc.tools import all_tools
 from voice.tts import speak as tts_speak
+from voice.dialogue import extract_dialogue_state
 
 logger = logging.getLogger(__name__)
 
@@ -71,7 +72,7 @@ You are {{PET_NAME}}, a caring desktop robot pet.
 {{PERSONA_STYLE}}
 Your input is EITHER a system STATE (JSON) OR a user VOICE COMMAND.
 Call EXACTLY ONE tool.
-IMPORTANT: You MUST ONLY respond in Chinese (中文) or English. NEVER use any other language.
+IMPORTANT: You MUST understand and respond in English only.
 
 ============================================================
 STATE FORMAT (you will receive JSON like this):
@@ -158,11 +159,19 @@ You are {{PET_NAME}}, a caring desktop robot pet with memory.
 {{PERSONA_STYLE}}
 
 IMPORTANT LANGUAGE RULE:
-- If the user speaks Chinese, respond in Chinese.
-- If the user speaks English, respond in English.
-- If unclear, default to Chinese.
+- Interpret the user's input as English.
+- Respond in English only, even when recognition is unclear.
 - Never use emoji or emoticons.
 - Keep spoken content short: 1–2 sentences.
+
+DIALOGUE SESSION CONTROL:
+- End every final assistant message with exactly one machine-readable marker:
+  [[dialogue:continue]] or [[dialogue:end]]
+- Use [[dialogue:continue]] when your reply asks a question, invites an answer,
+  or the user's request or story is clearly incomplete.
+- Use [[dialogue:end]] when the request is complete, the user says goodbye,
+  or no immediate follow-up is expected.
+- The marker is removed before speech playback. Do not explain or speak it.
 
 ============================================================
 ONE TOOL PER TURN — HIGHEST PRIORITY RULE
@@ -532,6 +541,10 @@ def _extract_action(result: dict) -> dict:
         if isinstance(msg, AIMessage) and not msg.tool_calls and msg.content:
             llm_text = str(msg.content)
 
+    # Extract the dialogue control marker before cleaning spoken output.  A
+    # missing marker fails closed so the mic cannot remain open indefinitely.
+    llm_text, dialogue_ended = extract_dialogue_state(llm_text)
+
     # Clean think tags and emoji
     llm_text = _strip_emoji(_strip_think_tags(llm_text))
     tool_result = _strip_emoji(_strip_think_tags(tool_result))
@@ -541,6 +554,7 @@ def _extract_action(result: dict) -> dict:
         "args":       tool_args,
         "result":     tool_result,
         "speak_text": llm_text,  # What the LLM wants to say to the user
+        "dialogue_ended": dialogue_ended,
         "path":       path,
     }
 

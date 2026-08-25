@@ -77,7 +77,7 @@ _RATE_RE = re.compile(r"^[+-]\d{1,3}%$")
 class SpeakRequest(BaseModel):
     text: str
     tone: Literal["normal", "friendly", "warning"] = "normal"
-    voice: str = ""  # B8: edge-tts voice name override, e.g. "zh-CN-XiaoxiaoNeural"
+    voice: str = ""  # B8: edge-tts voice name override, e.g. "en-US-GuyNeural"
     rate: str = ""   # B8: edge-tts/espeak-ng speed override, e.g. "+10%" / "-20%"
 
     def __init__(self, **data):
@@ -145,11 +145,11 @@ def _speak_espeak(text: str, tone: str = "normal", rate: str = "") -> None:
     if rate:
         pct = int(rate[:-1])  # strip trailing '%'; sign is preserved
         speed = max(1, round(base_speed * (1 + pct / 100)))
-    # -v zh    → Chinese voice
+    # -v en-us → English voice
     # -s <rate> → speed (words per minute)
     # -a 180   → volume (0-200)
     result = subprocess.run(
-        ["espeak-ng", "-v", "zh", "-s", str(speed), "-a", "180", text],
+        ["espeak-ng", "-v", "en-us", "-s", str(speed), "-a", "180", text],
         capture_output=True,
     )
     if result.returncode != 0:
@@ -163,7 +163,7 @@ async def _speak_edge_async(text: str, tone: str = "normal", voice: str = "", ra
     # Simulate Rocky's voice from "Project Hail Mary": neutral + chord resonance + synthetic texture
     # Yunxi (male voice) as base, rely on sox pitch-shifting for neutralization + chorus for chord layering
     # B8: an explicit `voice` from the request overrides the env/default; empty keeps prior behavior.
-    voice = voice or os.getenv("TTS_VOICE", "zh-CN-YunxiNeural")
+    voice = voice or os.getenv("TTS_VOICE", "en-US-GuyNeural")
     # Slow and steady speech rate (Rocky speaks calmly)
     rate_map = {"normal": "-8%", "friendly": "-10%", "warning": "+2%"}
     vol_map  = {"normal": "+0%", "friendly": "+0%",  "warning": "+15%"}
@@ -234,7 +234,7 @@ async def _speak_edge_async(text: str, tone: str = "normal", voice: str = "", ra
 def _tts(text: str, tone: str = "normal", voice: str = "", rate: str = "") -> dict:
     """
     TTS dispatch function (explicit dependency injection strategy):
-    1. Try edge-tts first (better Chinese quality, needs network + mpg123)
+    1. Try edge-tts first (better English quality, needs network + mpg123)
     2. Fall back to espeak-ng (local offline, pre-installed on Pi)
     """
     # Option A: edge-tts

@@ -19,6 +19,7 @@ import logging
 
 from voice.stt import record_and_transcribe
 from voice.tts import speak
+from voice.dialogue import DIALOGUE_IDLE_TIMEOUT, WAKE_PREFIX, split_wake_prefix
 
 logging.basicConfig(
     level=logging.INFO,
@@ -28,6 +29,20 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 PC_SERVER = "http://127.0.0.1:8000"
+
+
+def _accept_utterance(text: str, dialogue_active: bool) -> tuple[bool, str]:
+    """Apply wake-prefix gating and return ``(accepted, command)``."""
+    awakened, command = split_wake_prefix(text)
+    if dialogue_active:
+        return True, command if awakened else text.strip()
+    return awakened, command
+
+
+def _reply_from_action(action: dict) -> str:
+    if action.get("tool") in {"play_voice", "robot_speak"}:
+        return str(action.get("result", ""))
+    return str(action.get("speak_text") or action.get("result", ""))
 
 
 # ── Embedded Mode (called by pc/server.py startup event) ────────────────────
@@ -50,12 +65,28 @@ def voice_loop_thread(
     from pc.agent import run_chat
 
     print("[Voice] Voice chat loop started (VAD mode)")
-    print("[Voice] Speaking auto-records, pausing auto-stops")
+    print(f"[Voice] Say {WAKE_PREFIX!r} to start; follow-ups remain open for {DIALOGUE_IDLE_TIMEOUT:.1f}s")
 
+    dialogue_active = False
     while True:
         try:
-            text = record_and_transcribe(mode="vad")
+            text = record_and_transcribe(
+                mode="vad",
+                speech_wait_timeout=DIALOGUE_IDLE_TIMEOUT if dialogue_active else None,
+            )
             if not text:
+                if dialogue_active:
+                    dialogue_active = False
+                    print(f"[Voice] Dialogue timed out; say {WAKE_PREFIX!r} again")
+                continue
+
+            accepted, text = _accept_utterance(text, dialogue_active)
+            if not accepted:
+                print(f"  💤 Ignored; say {WAKE_PREFIX!r} first")
+                continue
+            if not text:
+                dialogue_active = True
+                speak("Yes?")
                 continue
 
             print(f"  🗣 User: {text}")
@@ -77,7 +108,7 @@ def voice_loop_thread(
                 with chat_lock:
                     update_history(updated_history)
 
-            reply = action.get("result", "")
+            reply = _reply_from_action(action)
             tool = action.get("tool", "noop")
             print(f"  💬 Pip: {reply}")
             if tool != "noop":
@@ -89,6 +120,8 @@ def voice_loop_thread(
                     speak(reply)
                 except Exception as e:
                     logger.warning("[Voice] TTS playback failed: %s", e)
+
+            dialogue_active = not bool(action.get("dialogue_ended", True))
 
         except KeyboardInterrupt:
             print("\n[Voice] Exiting voice chat")
@@ -135,6 +168,7 @@ def main():
         print("  Please run first: python pc/server.py\n")
         return
 
+    dialogue_active = False
     while True:
         print(f"\n─── Waiting for speech [{mode}] (enter q to quit) ───")
 
@@ -153,9 +187,26 @@ def main():
             except EOFError:
                 break
 
-        text = record_and_transcribe(mode=mode)
+        text = record_and_transcribe(
+            mode=mode,
+            speech_wait_timeout=(
+                DIALOGUE_IDLE_TIMEOUT if use_vad and dialogue_active else None
+            ),
+        )
         if not text:
+            if dialogue_active:
+                dialogue_active = False
+                print(f"  🔒 Dialogue timed out; say {WAKE_PREFIX!r} again")
             print("  ⚠️  No content recognized, please try again")
+            continue
+
+        accepted, text = _accept_utterance(text, dialogue_active)
+        if not accepted:
+            print(f"  💤 Ignored; say {WAKE_PREFIX!r} first")
+            continue
+        if not text:
+            dialogue_active = True
+            speak("Yes?")
             continue
 
         print(f"  🗣 User: {text}")
@@ -163,7 +214,7 @@ def main():
 
         if result:
             action = result.get("action", {})
-            reply = action.get("result", "")
+            reply = str(result.get("speak_text") or _reply_from_action(action))
             tool = action.get("tool", "noop")
             print(f"  💬 Pip: {reply}")
             if tool != "noop":
@@ -174,6 +225,7 @@ def main():
                     speak(reply)
                 except Exception:
                     pass
+            dialogue_active = not bool(result.get("dialogue_ended", True))
         print()
 
 

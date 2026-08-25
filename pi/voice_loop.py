@@ -26,6 +26,7 @@ import requests
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from comm.auth import get_secret_headers
+from voice.dialogue import DIALOGUE_IDLE_TIMEOUT, WAKE_PREFIX, split_wake_prefix
 
 # ── Configuration ───────────────────────────────────────────────────────────
 PC_BASE_URL = os.getenv("PC_BASE_URL", "").strip()
@@ -38,6 +39,7 @@ SAMPLE_RATE = int(os.getenv("VOICE_SAMPLE_RATE", "48000"))
 VAD_ENERGY_THRESHOLD = float(os.getenv("VAD_ENERGY_THRESHOLD", "0.03"))
 VAD_SILENCE_TIMEOUT = float(os.getenv("VAD_SILENCE_TIMEOUT", "3.0"))
 VAD_MAX_DURATION = float(os.getenv("VAD_MAX_DURATION", "15.0"))
+VAD_PRE_SPEECH_BUFFER = float(os.getenv("VAD_PRE_SPEECH_BUFFER", "0.5"))
 SERVICE_RETRY_INTERVAL = float(os.getenv("SERVICE_RETRY_INTERVAL", "5.0"))
 DEBUG_MODE = os.getenv("DEBUG_MODE", "0") == "1"  # Set DEBUG_MODE=1 to save audio
 DEBUG_DIR = "/tmp/pet_pi_audio_debug"  # Save location
@@ -76,7 +78,7 @@ def _print_audio_devices(sd) -> None:
         print(f"  ⚠️ Failed to read audio devices: {e}")
 
 
-def record_with_vad() -> bytes:
+def record_with_vad(speech_wait_timeout: float | None = None) -> bytes:
     """
     Record with VAD (detect speech start, silence timeout to end).
     Returns WAV format bytes.
@@ -94,6 +96,8 @@ def record_with_vad() -> bytes:
     frame_size = int(SAMPLE_RATE * frame_duration)
 
     speech_frames = []
+    pre_speech_frames = []
+    pre_speech_frame_count = max(1, int(VAD_PRE_SPEECH_BUFFER / frame_duration))
     is_speaking = False
     silence_start = 0.0
     record_start = 0.0
@@ -113,11 +117,15 @@ def record_with_vad() -> bytes:
         now = time.time()
 
         if not is_speaking:
+            pre_speech_frames.append(chunk)
+            if len(pre_speech_frames) > pre_speech_frame_count:
+                pre_speech_frames.pop(0)
             if rms > VAD_ENERGY_THRESHOLD:
                 is_speaking = True
                 record_start = now
                 silence_start = 0.0
-                speech_frames.append(chunk)
+                speech_frames.extend(pre_speech_frames)
+                pre_speech_frames.clear()
                 print(f"  🔴 Speech detected (energy={rms:.4f}, threshold={VAD_ENERGY_THRESHOLD}), recording...")
         else:
             speech_frames.append(chunk)
@@ -149,12 +157,18 @@ def record_with_vad() -> bytes:
         input_stream_kwargs["device"] = VOICE_INPUT_DEVICE
 
     with sd.InputStream(**input_stream_kwargs):
-        start_wait = time.time()
+        start_wait = time.monotonic()
+        last_prompt = start_wait
         while not stop_flag.is_set():
             time.sleep(0.1)
-            if not is_speaking and time.time() - start_wait > 30:
+            now = time.monotonic()
+            if not is_speaking and speech_wait_timeout is not None:
+                if now - start_wait >= speech_wait_timeout:
+                    print(f"  ⏱ No follow-up speech for {speech_wait_timeout:.1f}s")
+                    break
+            if not is_speaking and now - last_prompt > 30:
                 print("  ⏳ Still waiting for speech...")
-                start_wait = time.time()
+                last_prompt = now
 
     if not speech_frames:
         print("  ⚠️ No speech detected")
@@ -179,6 +193,7 @@ def _numpy_to_wav(audio, sample_rate) -> bytes:
     peak = float(np.abs(audio).max())
 
     # Adaptive gain: automatically increase if volume is too low
+    gain = 1.0
     if rms > 0:
         # Target RMS = 0.1 (relative to [-1, 1] range)
         target_rms = 0.1
@@ -249,8 +264,8 @@ def transcribe(wav_bytes: bytes) -> str:
         return ""
 
 
-def chat(text: str) -> str:
-    """Send text to PC server's LLM, return text to play."""
+def chat(text: str) -> dict:
+    """Send text to the PC LLM and return reply plus dialogue state."""
     try:
         resp = requests.post(
             VOICE_URL,
@@ -264,12 +279,15 @@ def chat(text: str) -> str:
             speak_text = data.get("speak_text", "")
             if not speak_text:
                 speak_text = data.get("action", {}).get("result", "")
-            return speak_text
+            return {
+                "reply": speak_text,
+                "dialogue_ended": bool(data.get("dialogue_ended", True)),
+            }
         print(f"  ❌ Chat error HTTP {resp.status_code}: {resp.text[:100]}")
-        return ""
+        return {}
     except requests.RequestException as e:
         print(f"  ❌ Chat request failed: {e}")
-        return ""
+        return {}
 
 
 def speak(text: str) -> bool:
@@ -305,6 +323,9 @@ def main():
     print(f"  📋 Current parameters:")
     print(f"    VAD_ENERGY_THRESHOLD={VAD_ENERGY_THRESHOLD} (lower = more sensitive)")
     print(f"    VAD_SILENCE_TIMEOUT={VAD_SILENCE_TIMEOUT}s (silence timeout)")
+    print(f"    VAD_PRE_SPEECH_BUFFER={VAD_PRE_SPEECH_BUFFER}s")
+    print(f"    VOICE_WAKE_PREFIX={WAKE_PREFIX!r}")
+    print(f"    DIALOGUE_IDLE_TIMEOUT={DIALOGUE_IDLE_TIMEOUT}s")
     print(f"    DEBUG_MODE={'ON' if DEBUG_MODE else 'OFF'}")
     print("=" * 50)
 
@@ -314,11 +335,18 @@ def main():
 
     print("-" * 50)
 
+    dialogue_active = False
+
     while True:
         try:
-            # 1. Record
-            wav_bytes = record_with_vad()
+            # Dormant mode listens for the wake prefix.  An active dialogue
+            # accepts follow-ups for a bounded time without requiring it again.
+            wait_timeout = DIALOGUE_IDLE_TIMEOUT if dialogue_active else None
+            wav_bytes = record_with_vad(speech_wait_timeout=wait_timeout)
             if not wav_bytes:
+                if dialogue_active:
+                    dialogue_active = False
+                    print(f"  🔒 Dialogue closed after {DIALOGUE_IDLE_TIMEOUT:.1f}s of silence; say {WAKE_PREFIX!r} again")
                 continue
 
             # 2. Recognize
@@ -326,22 +354,52 @@ def main():
             text = transcribe(wav_bytes)
             if not text:
                 print("  ⚠️ No content recognized")
-                print(f"  💡 Diagnosis: check if PC-side {TRANSCRIBE_URL} is online; or try VAD_ENERGY_THRESHOLD=0.03 python voice_loop.py")
-                speak("Sorry, I didn't catch that.")
+                if dialogue_active:
+                    speak("Sorry, I didn't catch that.")
                 continue
+
+            if not dialogue_active:
+                awakened, command = split_wake_prefix(text)
+                if not awakened:
+                    print(f"  💤 Ignored; say {WAKE_PREFIX!r} first: {text}")
+                    continue
+                dialogue_active = True
+                if not command:
+                    print("  ✅ Wake prefix detected; dialogue opened")
+                    speak("Yes?")
+                    continue
+                text = command
+            else:
+                # Repeating the name during a session is harmless.
+                awakened, command = split_wake_prefix(text)
+                if awakened:
+                    if not command:
+                        speak("Yes?")
+                        continue
+                    text = command
+
             print(f"  🗣 User: {text}")
 
             # 3. LLM decision
             print("  ⏳ Thinking...")
-            reply = chat(text)
-            if not reply:
+            result = chat(text)
+            if not result:
                 print("  ⚠️ LLM no reply")
                 speak("Sorry, I didn't understand that.")
+                dialogue_active = False
                 continue
+            reply = str(result.get("reply", ""))
             print(f"  💬 Pip: {reply}")
 
             # 4. Play
-            speak(reply)
+            if reply:
+                speak(reply)
+
+            dialogue_active = not bool(result.get("dialogue_ended", True))
+            if dialogue_active:
+                print(f"  🔓 Dialogue continues; listening for {DIALOGUE_IDLE_TIMEOUT:.1f}s")
+            else:
+                print(f"  🔒 Dialogue ended; say {WAKE_PREFIX!r} to start again")
 
         except KeyboardInterrupt:
             print("\n👋 Exiting voice mode")
