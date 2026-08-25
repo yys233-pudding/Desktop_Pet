@@ -143,7 +143,7 @@ RULES:
 PREVIEW_EXPLANATION_INSTRUCTION = """
 DEVELOPMENT PREVIEW OUTPUT REQUIREMENT:
 - Keep the same decision priorities and call exactly one tool.
-- In the SAME response, also put one concise Chinese sentence in the assistant
+- In the SAME response, also put one concise English sentence in the assistant
   text explaining what current sensor state you observed and why you selected
   that tool. Explain noop selections too.
 - Only describe signals present in the supplied fusion state. If
@@ -686,17 +686,17 @@ def _fallback_preview_explanation(state_str: str, tool_name: str) -> str:
     try:
         fusion = json.loads(state_str)
     except (TypeError, json.JSONDecodeError):
-        return f"模型未返回文字说明；它选择了 {tool_name}。"
+        return f"The model returned no explanation; it chose {tool_name}."
 
     emotion = fusion.get("emotion") or {}
     if emotion.get("stale"):
-        observation = "Vision 已过期，没有可靠的当前人脸或情绪"
+        observation = "Vision data is stale; no reliable current face or emotion"
     elif emotion.get("face_detected"):
         observed = emotion.get("emotion", "unknown")
-        observation = f"Vision 检测到当前情绪为 {observed}"
+        observation = f"Vision detected the current emotion as {observed}"
     else:
-        observation = "Vision 当前没有检测到人脸"
-    return f"模型未返回文字说明；{observation}，它选择了 {tool_name}。"
+        observation = "Vision currently detects no face"
+    return f"The model returned no explanation; {observation}, so it chose {tool_name}."
 
 
 def preview_agent_decision(state_str: str) -> dict:

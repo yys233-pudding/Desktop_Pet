@@ -262,7 +262,7 @@ def test_llm_preview_calls_once_without_normal_agent_or_pi(monkeypatch):
             "tool": "play_voice",
             "args": {"message": "welcome"},
             "result": "Preview only; tool was not executed.",
-            "explanation": "检测到 happy，所以选择欢迎语音。",
+            "explanation": "Detected happy, so chose the welcome voice.",
             "explanation_source": "model",
         }
 
@@ -290,6 +290,6 @@ def test_llm_preview_calls_once_without_normal_agent_or_pi(monkeypatch):
     assert body["action"]["tool"] == "play_voice"
     assert body["action"]["args"] == {"message": "welcome"}
     assert body["action"]["explanation_source"] == "model"
-    assert body["action"]["explanation"] == "检测到 happy，所以选择欢迎语音。"
+    assert body["action"]["explanation"] == "Detected happy, so chose the welcome voice."
     assert len(preview_inputs) == 1
     assert json.loads(preview_inputs[0]) == body["fusion_state"]

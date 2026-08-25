@@ -74,13 +74,13 @@ _DEFAULT_SECRET = "desktop-pet-dev-secret-2026"
 _THINK_RE = re.compile(r"<think>[\s\S]*?</think>\s*")
 
 _PLACEHOLDER_HTML = """<!doctype html>
-<html lang="zh"><head><meta charset="utf-8"><title>Desktop Pet Console</title></head>
+<html lang="en"><head><meta charset="utf-8"><title>Desktop Pet Console</title></head>
 <body style="background:#12151c;color:#e6e8ef;font-family:system-ui,sans-serif;
 padding:48px;line-height:1.7">
-<h1>console.html 尚未构建</h1>
-<p>缺少页面文件 <code>pc/static/console.html</code>。</p>
-<p>后端 API 已就绪，可直接访问 <code>/app/state</code>、<code>/app/settings</code>、
-<code>/app/decisions</code> 等只读端点。</p>
+<h1>console.html has not been built yet</h1>
+<p>Missing page file <code>pc/static/console.html</code>.</p>
+<p>The backend API is ready — you can access read-only endpoints directly, such as
+<code>/app/state</code>, <code>/app/settings</code>, and <code>/app/decisions</code>.</p>
 </body></html>"""
 
 
@@ -224,7 +224,7 @@ async def get_app_settings():
 @_guarded
 async def post_app_settings(request: Request):
     """Partial settings patch (deep merge). The pseudo-key `dnd_snooze_min`
-    means '勿扰 N 分钟' (0 cancels) and is applied before the rest of the patch."""
+    means 'Do Not Disturb for N minutes' (0 cancels) and is applied before the rest of the patch."""
     body = await _read_json(request)
     settings = None
 
@@ -344,7 +344,7 @@ async def post_app_control(request: Request):
             "manual", None,
             {"tool": "set_expression", "args": {"type": expr},
              "result": "ok", "path": ["manual"]},
-            None, note="控制台手动操作",
+            None, note="Manual console action",
         )
         return {"code": 200, "msg": "ok", "action": action}
 
@@ -376,7 +376,7 @@ async def post_app_control(request: Request):
         "manual", None,
         {"tool": _CONTROL_TOOLS[action], "args": args,
          "result": "ok", "path": ["manual"]},
-        None, note="控制台手动操作",
+        None, note="Manual console action",
     )
     return {"code": 200, "msg": "ok", "action": action}
 
@@ -491,9 +491,9 @@ def _check_tts() -> dict:
         except (ImportError, ValueError):
             found = False
         (available if found else missing).append(name)
-    detail = "可用: %s" % ("、".join(available) or "无")
+    detail = "available: %s" % (", ".join(available) or "none")
     if missing:
-        detail += "；缺失: %s" % "、".join(missing)
+        detail += "; missing: %s" % ", ".join(missing)
     return {"name": "tts", "ok": bool(available), "detail": detail}
 
 
@@ -501,15 +501,15 @@ def _check_env() -> dict:
     """Config sanity — the failure mode that looks like 'the LLM is broken'."""
     problems, notes = [], []
     if not os.getenv("OPENAI_API_KEY"):
-        problems.append("OPENAI_API_KEY 未设置")
+        problems.append("OPENAI_API_KEY is not set")
     if not os.getenv("OPENAI_BASE_URL"):
-        problems.append("OPENAI_BASE_URL 未设置")
+        problems.append("OPENAI_BASE_URL is not set")
     if os.getenv("PET_SECRET", _DEFAULT_SECRET) == _DEFAULT_SECRET:
-        problems.append("PET_SECRET 仍是默认值，请在 .env 中换成自己的密钥")
+        problems.append("PET_SECRET is still the default value; set your own secret in .env")
     if not os.getenv("PI_BASE_URL"):
-        notes.append(f"PI_BASE_URL 未设置，使用默认 {_PI_BASE}")
+        notes.append(f"PI_BASE_URL is not set; using default {_PI_BASE}")
     return {"name": "env", "ok": not problems,
-            "detail": "；".join(problems + notes) or "环境变量正常"}
+            "detail": "; ".join(problems + notes) or "Environment variables OK"}
 
 
 async def _check_pi() -> dict:
@@ -576,14 +576,14 @@ def _emotion_distribution(points: list[dict]) -> str:
         key = str(point.get("emotion", "neutral"))
         counts[key] = counts.get(key, 0) + 1
     if not counts:
-        return "无记录"
+        return "no data"
     total = sum(counts.values())
     ordered = sorted(counts.items(), key=lambda kv: -kv[1])[:5]
-    return "，".join(f"{k} {v}次({round(v * 100 / total)}%)" for k, v in ordered)
+    return ", ".join(f"{k} {v}x ({round(v * 100 / total)}%)" for k, v in ordered)
 
 
 def _report_material(period: str) -> str:
-    """Compact Chinese digest of everything the report should mention."""
+    """Compact digest of everything the report should mention."""
     usage = console_state.get_usage_today()
     per_app = sorted(usage.get("per_app", {}).items(), key=lambda kv: -kv[1])[:8]
     hours = 24 if period == "today" else 168
@@ -595,23 +595,23 @@ def _report_material(period: str) -> str:
     for record in console_state.get_decisions(20):
         tool = str(record.get("tool", "noop"))
         tool_counts[tool] = tool_counts.get(tool, 0) + 1
-    tools_text = "，".join(
+    tools_text = ", ".join(
         f"{k}×{v}" for k, v in sorted(tool_counts.items(), key=lambda kv: -kv[1])
-    ) or "无"
+    ) or "none"
 
     rate = effect.get("rate")
-    rate_text = "暂无数据" if rate is None else f"{round(rate * 100)}%"
+    rate_text = "no data yet" if rate is None else f"{round(rate * 100)}%"
 
     return "\n".join([
-        f"统计周期：{'今日' if period == 'today' else '本周'}",
-        f"今日总使用时长：{usage.get('today_total_min', 0)} 分钟",
-        "主要应用（分钟）：" + ("，".join(f"{a} {m}" for a, m in per_app) or "无记录"),
-        f"情绪分布（近 {hours} 小时，{len(emotions)} 个采样点）：{_emotion_distribution(emotions)}",
-        f"提醒共 {effect.get('total', 0)} 次，被响应 {effect.get('responded', 0)} 次，"
-        f"响应率 {rate_text}（{effect.get('window_min', 5)} 分钟内换应用或起身算响应）",
-        f"最近决策使用的工具：{tools_text}",
-        f"LLM 调用 {metrics.get('calls', 0)} 次，失败 {metrics.get('failures', 0)} 次，"
-        f"平均耗时 {metrics.get('avg_latency_ms', 0)} 毫秒",
+        f"Period: {'today' if period == 'today' else 'this week'}",
+        f"Total usage today: {usage.get('today_total_min', 0)} minutes",
+        "Top apps (minutes): " + (", ".join(f"{a} {m}" for a, m in per_app) or "no data"),
+        f"Emotion distribution (last {hours} hours, {len(emotions)} samples): {_emotion_distribution(emotions)}",
+        f"Reminders: {effect.get('total', 0)} total, {effect.get('responded', 0)} responded, "
+        f"Response rate {rate_text} (switching apps or getting up within {effect.get('window_min', 5)} minutes counts as a response)",
+        f"Tools used in recent decisions: {tools_text}",
+        f"LLM calls: {metrics.get('calls', 0)}, failures: {metrics.get('failures', 0)}, "
+        f"average latency {metrics.get('avg_latency_ms', 0)} ms",
     ])
 
 
@@ -633,10 +633,11 @@ async def post_app_report(request: Request):
     system = (
         f"You are {prompt_vars['pet_name']}, the user's desktop pet.\n"
         f"{prompt_vars['persona_style']}\n"
-        f"请用中文写一段 120-200 字的{'日报' if period == 'today' else '周报'}总结，"
-        "以第一人称对主人说话。必须涵盖：使用时长、主要应用、情绪基调、"
-        "提醒与响应情况，最后给出一条具体建议。"
-        "只输出正文，不要标题、不要列表、不要 markdown、不要 emoji。"
+        f"Write a 100-150 word {'daily' if period == 'today' else 'weekly'} summary report "
+        "in English, speaking to the owner in the first person. It must cover: usage "
+        "duration, main apps, emotional tone, and reminders and how they were responded "
+        "to, ending with one concrete suggestion. "
+        "Output only the body text — no title, no list, no markdown, no emoji."
     )
     messages = [SystemMessage(content=system),
                 HumanMessage(content=_report_material(period))]

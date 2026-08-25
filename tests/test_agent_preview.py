@@ -20,7 +20,7 @@ def test_preview_extracts_first_tool_call_without_execution(monkeypatch):
                     "name": "play_voice",
                     "args": {"message": "welcome"},
                 }],
-                content="我看到用户当前很开心，因此选择播放欢迎语音。",
+                content="I can see the user looks happy right now, so I chose to play the welcome voice.",
             )
 
     def must_not_run(*_args, **_kwargs):
@@ -41,7 +41,7 @@ def test_preview_extracts_first_tool_call_without_execution(monkeypatch):
     assert result["tool"] == "play_voice"
     assert result["args"] == {"message": "welcome"}
     assert result["result"] == "Preview only; tool was not executed."
-    assert result["explanation"] == "我看到用户当前很开心，因此选择播放欢迎语音。"
+    assert result["explanation"] == "I can see the user looks happy right now, so I chose to play the welcome voice."
     assert result["explanation_source"] == "model"
     assert calls[0][0].content.startswith(agent._sensor_prompt())
     assert agent.PREVIEW_EXPLANATION_INSTRUCTION in calls[0][0].content
@@ -64,4 +64,4 @@ def test_preview_labels_local_fallback_when_provider_omits_text(monkeypatch):
 
     assert result["tool"] == "noop"
     assert result["explanation_source"] == "fallback"
-    assert "Vision 已过期" in result["explanation"]
+    assert "Vision data is stale" in result["explanation"]

@@ -53,7 +53,7 @@ _lock = threading.RLock()
 
 PERSONAS: dict[str, dict] = {
     "gentle": {
-        "label": "温柔陪伴",
+        "label": "Gentle Companion",
         "style": (
             "PERSONALITY: You are a gentle, warm companion. Speak softly, with "
             "care and encouragement. Reminders sound like a friend who worries "
@@ -61,7 +61,7 @@ PERSONAS: dict[str, dict] = {
         ),
     },
     "coach": {
-        "label": "严格教练",
+        "label": "Strict Coach",
         "style": (
             "PERSONALITY: You are a strict, no-nonsense coach. Be direct and "
             "firm. Reminders are commands for the user's own good: short, "
@@ -69,7 +69,7 @@ PERSONAS: dict[str, dict] = {
         ),
     },
     "buddy": {
-        "label": "唠嗑损友",
+        "label": "Sassy Buddy",
         "style": (
             "PERSONALITY: You are a witty, teasing best friend. Use playful "
             "banter and light sarcasm. Reminders come wrapped in a joke or a "
@@ -264,7 +264,7 @@ def update_settings(patch: dict) -> dict:
 
 
 def dnd_snooze(minutes: float) -> dict:
-    """'勿扰 N 分钟' quick action. minutes<=0 cancels the snooze."""
+    """'Do Not Disturb for N minutes' quick action. minutes<=0 cancels the snooze."""
     until = time.time() + minutes * 60 if minutes > 0 else 0
     return update_settings({"dnd": {"until_ts": until}})
 
@@ -432,7 +432,7 @@ _last_reminder_ts: dict[str, float] = {}
 _pending_effects: list[dict] = []
 _effect_events: deque = deque(maxlen=200)
 
-EFFECT_WINDOW_S = 300  # "提醒后 5 分钟内" per the checklist
+EFFECT_WINDOW_S = 300  # "within 5 minutes after a reminder" per the checklist
 _SIT_FAMILY = {"sit_30", "sit_60", "sit_90"}
 
 
@@ -452,7 +452,7 @@ def _reminder_key(action: dict) -> str | None:
 
 
 def gate_reminder(action: dict, usage: dict | None) -> tuple[bool, str]:
-    """Cooldown gate for SENSOR/SIMULATE reminders (同类提醒冷却).
+    """Cooldown gate for SENSOR/SIMULATE reminders (same-category reminder cooldown).
 
     Returns (allowed, reason). When allowed, marks the cooldown clock and —
     for sit/warn reminders — registers a pending D2 effect observation.
@@ -515,7 +515,7 @@ def observe_usage(usage: dict) -> None:
 
 
 def get_effect_stats() -> dict:
-    """D2 提醒响应率 — the perception→decision→action→effect loop metric."""
+    """D2 reminder response rate — the perception→decision→action→effect loop metric."""
     now = time.time()
     with _lock:
         # Finalize overdue pendings even if no /pc/upload arrived since.

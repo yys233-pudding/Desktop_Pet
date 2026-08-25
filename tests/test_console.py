@@ -449,14 +449,14 @@ def test_health_llm_failure_does_not_break_other_checks(client, monkeypatch, pi_
 
 def test_report_generates_text_and_records_metric(client, monkeypatch):
     import pc.agent
-    fake = _FakeLLM("<think>drafting</think>今天你用了很久电脑，记得起来走走。")
+    fake = _FakeLLM("<think>drafting</think>You've been on the computer a long time today, remember to get up and move around.")
     monkeypatch.setattr(pc.agent, "llm", fake)
 
     body = client.post("/app/report", json={"period": "today"}).json()
     assert body["code"] == 200
-    assert body["report"].startswith("今天你用了很久电脑")    # <think> stripped
+    assert body["report"].startswith("You've been on the computer")    # <think> stripped
     assert "Pip" in fake.calls[0][0].content                 # persona injected
-    assert "统计周期" in fake.calls[0][1].content             # stats digest attached
+    assert "Period:" in fake.calls[0][1].content              # stats digest attached
     assert cs.get_metrics()["by_kind"]["report"]["calls"] == 1
 
 

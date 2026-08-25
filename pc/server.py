@@ -725,7 +725,7 @@ async def voice_command(request: Request):
 
     # Chat is user-initiated: logged for the console, never cooldown-gated
     console_state.record_decision("chat", None, action, chat_latency_ms,
-                                  note=f'用户说: "{text[:60]}"')
+                                  note=f'User said: "{text[:60]}"')
 
     # Decide which text to play to avoid duplication:
     # - If LLM called a voice tool (play_voice/robot_speak) → only play tool result
