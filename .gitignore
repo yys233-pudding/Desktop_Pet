@@ -1,5 +1,6 @@
 # ── Secrets ─────────────────────────────────────────────────────────────────
 .env
+firmware/src/secrets.h
 *.json.key
 *credentials*.json
 service_account*.json
