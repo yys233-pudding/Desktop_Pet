@@ -59,6 +59,8 @@ constexpr uint8_t DRIVER_STBY = 13;  // TB6612 STBY
 // shows that forward makes one wheel run backward, change that motor's flag.
 constexpr bool LEFT_MOTOR_INVERTED = false;
 constexpr bool RIGHT_MOTOR_INVERTED = true;
+constexpr float LEFT_SPEED_SCALE = 0.95f;
+constexpr float RIGHT_SPEED_SCALE = 1.0f;
 
 constexpr uint8_t LEFT_PWM_CHANNEL = 0;
 constexpr uint8_t RIGHT_PWM_CHANNEL = 1;
@@ -170,9 +172,9 @@ void drive(Motion motion, float speed, float durationSeconds) {
   }
 
   digitalWrite(DRIVER_STBY, HIGH);
-  setMotor(leftDirection, speed, LEFT_IN1, LEFT_IN2, LEFT_PWM_CHANNEL,
+  setMotor(leftDirection, constrain(speed * LEFT_SPEED_SCALE, 0.0f, 1.0f), LEFT_IN1, LEFT_IN2, LEFT_PWM_CHANNEL,
            LEFT_MOTOR_INVERTED);
-  setMotor(rightDirection, speed, RIGHT_IN1, RIGHT_IN2, RIGHT_PWM_CHANNEL,
+  setMotor(rightDirection, constrain(speed * RIGHT_SPEED_SCALE, 0.0f, 1.0f), RIGHT_IN1, RIGHT_IN2, RIGHT_PWM_CHANNEL,
            RIGHT_MOTOR_INVERTED);
   activeMotion = motion;
   activeSpeed = speed;
