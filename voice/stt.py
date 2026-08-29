@@ -24,6 +24,8 @@ Dependencies:
     # First run will auto-download Whisper model (base ~140MB)
 """
 
+from __future__ import annotations
+
 import os
 import logging
 import tempfile
@@ -31,11 +33,17 @@ import threading
 import time
 import numpy as np
 
+from voice.dialogue import WAKE_PREFIX
+
 logger = logging.getLogger(__name__)
 
 # Whisper model size (adjustable via environment variable)
 # tiny=39MB fastest | base=140MB recommended | small=460MB more accurate
 WHISPER_MODEL = os.getenv("WHISPER_MODEL", "base")
+STT_LANGUAGE = os.getenv("STT_LANGUAGE", "en").strip().lower() or "en"
+STT_INITIAL_PROMPT = os.getenv("STT_INITIAL_PROMPT", "").strip() or (
+    f"English speech. The desktop pet's name is {WAKE_PREFIX}."
+)
 
 # ── VAD Configuration (fine-tunable via environment variables) ──────────────
 # Volume threshold: above this value is considered "speaking" (RMS energy value, float32 range 0~1)
@@ -144,6 +152,7 @@ def record_with_vad(
     silence_timeout: float = VAD_SILENCE_TIMEOUT,
     pre_speech_buffer: float = VAD_PRE_SPEECH_BUFFER,
     max_duration: float = VAD_MAX_DURATION,
+    speech_wait_timeout: float | None = None,
 ) -> np.ndarray:
     """
     Automatic recording based on VAD (Voice Activity Detection).
@@ -160,6 +169,7 @@ def record_with_vad(
         silence_timeout: Silence timeout (seconds), auto-stop after this duration of continuous silence
         pre_speech_buffer: Pre-speech buffer (seconds), keep audio before speech starts
         max_duration: Max recording duration (seconds), prevent infinite recording
+        speech_wait_timeout: Return empty if speech does not begin within this many seconds
 
     Returns:
         np.ndarray: Audio data (float32, 16kHz)
@@ -243,15 +253,18 @@ def record_with_vad(
     ):
         # Wait for VAD to complete or timeout
         timeout_for_start = max_duration + 60  # Timeout for waiting to start speaking
-        start_wait = time.time()
+        start_wait = time.monotonic()
+        last_prompt = start_wait
 
         while not stop_flag.is_set():
             time.sleep(0.1)
-            # If no speech detected for a long time, prompt user
-            elapsed = time.time() - start_wait
-            if not is_speaking and elapsed > 10.0:
-                # Prompt every 10 seconds
-                start_wait = time.time()
+            now = time.monotonic()
+            elapsed = now - start_wait
+            if not is_speaking and speech_wait_timeout is not None and elapsed >= speech_wait_timeout:
+                logger.info("[VAD] Speech wait timeout (%.1fs)", speech_wait_timeout)
+                break
+            if not is_speaking and now - last_prompt > 10.0:
+                last_prompt = now
                 print("  ⏳ Still waiting for speech...")
 
             if elapsed > timeout_for_start:
@@ -268,7 +281,7 @@ def record_with_vad(
 
 
 def transcribe(audio: np.ndarray, sample_rate: int = 16000,
-               language: str = "zh") -> str:
+               language: str = STT_LANGUAGE) -> str:
     """
     Convert audio to text using Whisper.
 
@@ -296,11 +309,14 @@ def transcribe(audio: np.ndarray, sample_rate: int = 16000,
 
     try:
         sf.write(tmp_path, audio, sample_rate)
-        result = model.transcribe(
-            tmp_path,
-            language=language,
-            fp16=False,   # Set to False for CPU inference
-        )
+        options = {
+            "language": language,
+            "fp16": False,
+            "condition_on_previous_text": False,
+        }
+        if STT_INITIAL_PROMPT:
+            options["initial_prompt"] = STT_INITIAL_PROMPT
+        result = model.transcribe(tmp_path, **options)
         text = result["text"].strip()
         logger.info("[STT] Recognition result: %s", text)
         return text
@@ -313,8 +329,9 @@ def transcribe(audio: np.ndarray, sample_rate: int = 16000,
 
 def record_and_transcribe(
     duration: float | None = None,
-    language: str = "zh",
+    language: str = STT_LANGUAGE,
     mode: str = "manual",
+    speech_wait_timeout: float | None = None,
 ) -> str:
     """
     One-click record + transcribe.
@@ -334,7 +351,7 @@ def record_and_transcribe(
         if mode == "fixed" and duration is not None:
             audio = record_audio(duration=duration)
         elif mode == "vad":
-            audio = record_with_vad()
+            audio = record_with_vad(speech_wait_timeout=speech_wait_timeout)
         else:
             # Default manual mode
             if duration is not None:

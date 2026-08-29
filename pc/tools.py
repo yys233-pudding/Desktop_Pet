@@ -19,6 +19,8 @@ from dotenv import load_dotenv
 from langchain_core.tools import tool
 
 from comm.auth import get_secret_headers
+from comm.expressions import EXPRESSION_NAMES, ExpressionName
+from pc import console_state
 
 load_dotenv()
 
@@ -96,7 +98,8 @@ def play_voice(message: str) -> str:
         return f"unknown message: {message}"
     # Return reminder text (sensor path needs this for playback)
     # Under voice path, /voice endpoint decides which text to use based on tool type to avoid duplication
-    return _VOICE_TEXT.get(message, message)
+    # sit_30/60/90 wording follows the console thresholds, not the fixed 30/60/90
+    return console_state.sit_voice_text(message) or _VOICE_TEXT.get(message, message)
 
 
 @tool
@@ -132,27 +135,25 @@ def noop() -> str:
 # ── Hardware Tools (connected to Pi's HTTP interface; other groups can modify pi_server function body) ──
 
 @tool
-def set_expression(type: str) -> str:
-    """Automatically switch the expression image on the Raspberry Pi's screen
+def set_expression(type: ExpressionName) -> str:
+    """Automatically switch the expression on the Raspberry Pi's screen
     based on the user's PC usage state (screen time, detected emotion, etc.).
 
-    Sends an HTTP POST to the Pi server, which renders the corresponding
-    expression PNG on the attached screen via related driver.
+    Sends an HTTP POST to the Pi server, which renders one large centered emoji
+    and writes it to the attached screen's framebuffer.
 
     WHEN TO USE:
-    - Triggered by sensor fusion state, NOT by user voice command.
     - continuous_time > 1800 (30 min sitting) → concerned / warning expression.
     - continuous_time > 3600 (60 min) → tired / urging expression.
     - emotion detected as "sad" / "stressed" → comforting expression.
     - emotion detected as "happy" → cheerful expression.
-    - Paired with play_voice for combined voice + facial response.
 
     PARAMETERS:
     - type: expression name. One of: "happy" | "sad" | "angry" | "neutral" | "tired" | "warning"
     """
-    allowed = {"happy", "sad", "angry", "neutral", "tired", "warning"}
-    if type not in allowed:
-        return f"FAILED: invalid expression '{type}', must be one of {allowed}"
+    if type not in EXPRESSION_NAMES:
+        allowed = ", ".join(sorted(EXPRESSION_NAMES))
+        return f"FAILED: invalid expression '{type}', must be one of: {allowed}"
     ok, msg = _post("/set_expression", {"type": type})
     return f"expression set to {type}" if ok else f"FAILED: {msg}"
 
@@ -169,6 +170,8 @@ def move_forward(duration: float, speed: float) -> str:
     - duration: how long to move, in seconds. Default 2.0.
     - speed: movement speed, 0.0 (slowest) to 1.0 (fastest). Default 0.5.
     """
+    if not console_state.is_move_enabled():
+        return "FAILED: movement disabled by privacy switch"
     duration, speed = _clamp_move(duration, speed)
     ok, msg = _post("/move", {"direction": "forward", "duration": duration, "speed": speed})
     return f"moving forward for {duration}s" if ok else f"FAILED: {msg}"
@@ -186,6 +189,8 @@ def move_backward(duration: float, speed: float) -> str:
     - duration: how long to move, in seconds. Default 2.0.
     - speed: movement speed, 0.0 (slowest) to 1.0 (fastest). Default 0.5.
     """
+    if not console_state.is_move_enabled():
+        return "FAILED: movement disabled by privacy switch"
     duration, speed = _clamp_move(duration, speed)
     ok, msg = _post("/move", {"direction": "backward", "duration": duration, "speed": speed})
     return f"moving backward for {duration}s" if ok else f"FAILED: {msg}"
@@ -203,6 +208,8 @@ def turn_left(duration: float, speed: float) -> str:
     - duration: how long to turn, in seconds. Default 1.0.
     - speed: turn speed, 0.0 (slowest) to 1.0 (fastest). Default 0.5.
     """
+    if not console_state.is_move_enabled():
+        return "FAILED: movement disabled by privacy switch"
     duration, speed = _clamp_move(duration, speed)
     ok, msg = _post("/move", {"direction": "left", "duration": duration, "speed": speed})
     return f"turning left for {duration}s" if ok else f"FAILED: {msg}"
@@ -220,6 +227,8 @@ def turn_right(duration: float, speed: float) -> str:
     - duration: how long to turn, in seconds. Default 1.0.
     - speed: turn speed, 0.0 (slowest) to 1.0 (fastest). Default 0.5.
     """
+    if not console_state.is_move_enabled():
+        return "FAILED: movement disabled by privacy switch"
     duration, speed = _clamp_move(duration, speed)
     ok, msg = _post("/move", {"direction": "right", "duration": duration, "speed": speed})
     return f"turning right for {duration}s" if ok else f"FAILED: {msg}"

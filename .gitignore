@@ -42,3 +42,6 @@ Thumbs.db
 .idea/
 *.swp
 *.swo
+
+# ── Console runtime data (local only, per privacy principle) ────────────────
+data/

@@ -35,3 +35,6 @@ openai-whisper               # STT speech-to-text (Whisper local inference)
 sounddevice                  # Microphone recording
 soundfile                    # Audio file read/write
 numpy                        # Audio data processing
+
+# ── Raspberry Pi Display ───────────────────────────────────────────────────────
+Pillow>=10.0.0               # Render emoji frames before RGB565 framebuffer output

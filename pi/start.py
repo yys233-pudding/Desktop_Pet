@@ -9,11 +9,11 @@ Startup contents:
     3. pi/voice_loop.py    - Mic recording → PC recognition → PC LLM → Pi playback
 
 Usage:
-    cd ~/pet_pi
-    python start.py
+    cd ~/Desktop_Pet
+    python pi/start.py
 
     # Or specify PC address
-    PC_BASE_URL=http://10.21.31.87:8001 python start.py
+    PC_BASE_URL=http://<pc-ip>:8001 python pi/start.py
 
 Press Ctrl+C to stop all processes.
 """
@@ -23,10 +23,15 @@ import sys
 import signal
 import subprocess
 import time
+from dotenv import load_dotenv
 
 PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
+REPOSITORY_ROOT = os.path.dirname(PROJECT_ROOT)
 
-PC_BASE_URL = os.getenv("PC_BASE_URL", "http://10.21.31.87:8001")
+# Always load the repository-root .env, regardless of the caller's cwd.
+load_dotenv(os.path.join(REPOSITORY_ROOT, ".env"))
+
+PC_BASE_URL = os.getenv("PC_BASE_URL", "").strip()
 PI_PORT = os.getenv("PORT", "8000")
 PET_SECRET = os.getenv("PET_SECRET", "desktop-pet-dev-secret-2026")
 
@@ -52,6 +57,11 @@ signal.signal(signal.SIGTERM, cleanup)
 
 
 def main():
+    if not PC_BASE_URL:
+        print("[Pi Start] ERROR: PC_BASE_URL is required.")
+        print("Add PC_BASE_URL=http://<pc-ip>:8001 to the repository-root .env file.")
+        sys.exit(2)
+
     print("=" * 50)
     print("  Desktop Pet — Pi One-Click Startup")
     print(f"  PC address:  {PC_BASE_URL}")

@@ -1,0 +1,5 @@
+.venv/
+detections.json
+latest_emotion.json
+latest_emotion.json.tmp
+**/.DS_Store

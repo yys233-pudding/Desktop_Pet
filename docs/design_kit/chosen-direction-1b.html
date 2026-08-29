@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0;background:#1a1a20;font-family:system-ui,-apple-system,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;}
+a{color:#7dd3fc;text-decoration:none} a:hover{color:#bae6fd}
+</style>
+</helmet>
+<div style="min-height:100vh;display:flex;flex-direction:column;align-items:center;gap:16px;padding:32px">
+  <div style="width:1280px;display:flex;align-items:center;gap:12px;color:#e8eef5">
+    <a href="控制台方向探索.dc.html" style="font-size:13px">← All directions</a>
+    <span style="font-size:15px;font-weight:700">1b Pip's Diary</span>
+  </div>
+  <div style="width:1280px;height:880px;background:#f6f1e7;border-radius:14px;overflow:hidden;display:flex;flex-direction:column;box-shadow:0 24px 64px rgba(0,0,0,.5)">
+        <!-- header -->
+        <div style="display:flex;align-items:center;gap:18px;padding:20px 32px;border-bottom:2px dashed #d8cfbd">
+          <div style="width:64px;height:64px;border-radius:50%;background:#2f2a24;display:flex;align-items:center;justify-content:center;flex:none">
+            <div style="display:flex;gap:10px"><span style="width:10px;height:16px;border-radius:5px;background:#ffd97a"></span><span style="width:10px;height:16px;border-radius:5px;background:#ffd97a"></span></div>
+          </div>
+          <div style="flex:1">
+            <div style="display:flex;align-items:baseline;gap:10px"><span style="font-size:24px;font-weight:800;color:#2f2a24">Pip's Diary</span>
+            <span style="font-size:14px;color:#8a7f6d">Aug 20 · Thursday · Mood: Happy 88%</span></div>
+            <div style="font-size:14px;color:#6f6555;margin-top:2px">"My human is coding, I am patrolling the desk. All is well."</div>
+          </div>
+          <div style="display:flex;gap:8px">
+            <span style="background:#e9f3e4;color:#4a7a3f;border:1.5px solid #bcd8b2;border-radius:999px;padding:7px 14px;font-size:13px;font-weight:600">Pi ● Awake</span>
+            <span style="background:#e9f3e4;color:#4a7a3f;border:1.5px solid #bcd8b2;border-radius:999px;padding:7px 14px;font-size:13px;font-weight:600">Brain ● Thinking</span>
+            <span style="background:#fbeee9;color:#a0522d;border:1.5px solid #ecc9bb;border-radius:999px;padding:7px 14px;font-size:13px;font-weight:600">Edge ✓ Safe</span>
+          </div>
+          <button style="background:#d64545;color:#fff;border:none;border-radius:14px;font-size:16px;font-weight:800;padding:14px 26px;box-shadow:0 4px 0 #a83232;cursor:pointer">✋ EMERGENCY STOP</button>
+        </div>
+        <div style="flex:1;display:flex;min-height:0">
+          <!-- diary feed -->
+          <div style="flex:1.5;padding:26px 32px;display:flex;flex-direction:column;gap:0;border-right:2px dashed #d8cfbd;min-height:0">
+            <div style="font-size:15px;font-weight:800;color:#2f2a24;margin-bottom:14px">What happened today <span style="font-weight:400;color:#8a7f6d;font-size:13px">(decision log · written by Pip)</span></div>
+            <div style="display:flex;gap:16px;padding:14px 0">
+              <span style="font-family:ui-monospace,Menlo,monospace;font-size:14px;color:#8a7f6d;width:56px;flex:none;padding-top:3px">15:38</span>
+              <div style="flex:1;background:#fffdf8;border:1.5px solid #e4dbc8;border-radius:4px 16px 16px 16px;padding:14px 18px">
+                <div style="font-size:15px;color:#2f2a24;line-height:1.7">My human has been sitting for <b>72 minutes</b>, so I called out: "Over an hour already — get up and stretch!"</div>
+                <div style="font-size:12px;color:#8a7f6d;margin-top:6px;font-family:ui-monospace,Menlo,monospace">sensor · play_voice(sit_60) · 1,834ms</div>
+              </div>
+            </div>
+            <div style="display:flex;gap:16px;padding:14px 0">
+              <span style="font-family:ui-monospace,Menlo,monospace;font-size:14px;color:#8a7f6d;width:56px;flex:none;padding-top:3px">15:36</span>
+              <div style="flex:1;background:#fdf3ee;border:1.5px solid #ecc9bb;border-radius:4px 16px 16px 16px;padding:14px 18px">
+                <div style="font-size:15px;color:#2f2a24;line-height:1.7">He said he was a bit tired. I comforted him and switched to a smiley face, hoping he feels better.</div>
+                <div style="font-size:12px;color:#8a7f6d;margin-top:6px;font-family:ui-monospace,Menlo,monospace">chat · comfort_user(stressed) · 2,412ms</div>
+              </div>
+            </div>
+            <div style="display:flex;gap:16px;padding:14px 0;opacity:.5">
+              <span style="font-family:ui-monospace,Menlo,monospace;font-size:14px;color:#8a7f6d;width:56px;flex:none;padding-top:3px">15:31</span>
+              <div style="flex:1;background:#f3ede1;border:1.5px dashed #d8cfbd;border-radius:4px 16px 16px 16px;padding:14px 18px">
+                <div style="font-size:15px;color:#6f6555;line-height:1.7">Wanted to nag about sitting again, but I just did — so I held back. (cooldown)</div>
+              </div>
+            </div>
+            <div style="flex:1"></div>
+            <!-- chat input -->
+            <div style="display:flex;gap:10px;padding-top:14px;border-top:2px dashed #d8cfbd">
+              <div style="flex:1;background:#fffdf8;border:1.5px solid #d8cfbd;border-radius:999px;padding:13px 20px;font-size:14px;color:#a89c88">Say something to Pip… (shares memory with voice chat)</div>
+              <button style="background:#e07a5f;color:#fff;border:none;border-radius:999px;padding:0 26px;font-size:15px;font-weight:700;cursor:pointer">Send</button>
+            </div>
+          </div>
+          <!-- right rail -->
+          <div style="flex:1;padding:26px 32px;display:flex;flex-direction:column;gap:16px;background:#f1eadb">
+            <div style="background:#fffdf8;border:1.5px solid #e4dbc8;border-radius:16px;padding:18px 20px;display:flex;align-items:center;gap:18px">
+              <div style="position:relative;width:84px;height:84px;flex:none;border-radius:50%;background:conic-gradient(#e07a5f 0 80%,#e4dbc8 80% 100%);display:flex;align-items:center;justify-content:center">
+                <div style="width:64px;height:64px;border-radius:50%;background:#fffdf8;display:flex;flex-direction:column;align-items:center;justify-content:center">
+                  <span style="font-family:ui-monospace,Menlo,monospace;font-size:22px;font-weight:800;color:#2f2a24">72</span><span style="font-size:10px;color:#8a7f6d">min</span>
+                </div>
+              </div>
+              <div style="font-size:14px;color:#6f6555;line-height:1.8"><b style="color:#2f2a24">Coding with you for 72 min straight</b><br>VSCode · reminders at 30/60/90<br>Total today: <b style="color:#e07a5f">231 min</b></div>
+            </div>
+            <div style="background:#fffdf8;border:1.5px solid #e4dbc8;border-radius:16px;padding:18px 20px">
+              <div style="font-size:14px;font-weight:800;color:#2f2a24;margin-bottom:12px">Our agreements <span style="font-weight:400;color:#8a7f6d;font-size:12px">privacy gates · enforced server-side</span></div>
+              <div style="display:flex;flex-direction:column;gap:10px">
+                <div style="display:flex;align-items:center;gap:12px"><span style="width:44px;height:26px;border-radius:13px;background:#7fb069;position:relative;flex:none"><span style="position:absolute;right:3px;top:3px;width:20px;height:20px;border-radius:50%;background:#fff"></span></span><span style="font-size:14px;color:#2f2a24">May watch my face (camera)</span></div>
+                <div style="display:flex;align-items:center;gap:12px"><span style="width:44px;height:26px;border-radius:13px;background:#7fb069;position:relative;flex:none"><span style="position:absolute;right:3px;top:3px;width:20px;height:20px;border-radius:50%;background:#fff"></span></span><span style="font-size:14px;color:#2f2a24">May listen to me (voice)</span></div>
+                <div style="display:flex;align-items:center;gap:12px"><span style="width:44px;height:26px;border-radius:13px;background:#cfc4ae;position:relative;flex:none"><span style="position:absolute;left:3px;top:3px;width:20px;height:20px;border-radius:50%;background:#fff"></span></span><span style="font-size:14px;color:#8a7f6d">May roam the desk (off)</span></div>
+              </div>
+            </div>
+            <div style="background:#fffdf8;border:1.5px solid #e4dbc8;border-radius:16px;padding:18px 20px">
+              <div style="font-size:14px;font-weight:800;color:#2f2a24;margin-bottom:12px">Speak for Pip</div>
+              <div style="display:flex;flex-wrap:wrap;gap:8px">
+                <span style="border:1.5px solid #d8cfbd;border-radius:999px;padding:7px 14px;font-size:13px;color:#6f6555;background:#f6f1e7">Welcome back</span>
+                <span style="border:1.5px solid #d8cfbd;border-radius:999px;padding:7px 14px;font-size:13px;color:#6f6555;background:#f6f1e7">Drink water</span>
+                <span style="border:1.5px solid #d8cfbd;border-radius:999px;padding:7px 14px;font-size:13px;color:#6f6555;background:#f6f1e7">Eye care</span>
+                <span style="border:1.5px solid #d8cfbd;border-radius:999px;padding:7px 14px;font-size:13px;color:#6f6555;background:#f6f1e7">Cheer up</span>
+                <span style="border:1.5px solid #e07a5f;border-radius:999px;padding:7px 14px;font-size:13px;color:#e07a5f;background:#fdf3ee">+ 8 more</span>
+              </div>
+              <div style="display:flex;gap:10px;margin-top:12px">
+                <span style="flex:1;font-size:13px;color:#a89c88;border-bottom:1.5px solid #d8cfbd;padding:6px 2px">Or type anything for it to say…</span>
+                <span style="font-size:13px;font-weight:700;color:#e07a5f">▶ Say</span>
+              </div>
+            </div>
+            <div style="display:flex;gap:12px;font-size:13px;color:#8a7f6d">
+              <span style="flex:1;text-align:center;background:#fffdf8;border:1.5px solid #e4dbc8;border-radius:12px;padding:10px">📊 Data</span>
+              <span style="flex:1;text-align:center;background:#fffdf8;border:1.5px solid #e4dbc8;border-radius:12px;padding:10px">🎛 Remote</span>
+              <span style="flex:1;text-align:center;background:#fffdf8;border:1.5px solid #e4dbc8;border-radius:12px;padding:10px">⚙ Settings</span>
+            </div>
+          </div>
+        </div>
+      </div>
+</div>
+</x-dc>
+<template id="__bundler_thumbnail"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" fill="#f6f1e7"/><text x="50" y="50" font-family="monospace" font-size="30" font-weight="bold" fill="#e07a5f" text-anchor="middle" dominant-baseline="central">1b</text></svg></template>
+</body>
+</html>

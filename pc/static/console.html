@@ -1,0 +1,3014 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>Pip's Diary · Pet Console</title>
+<style>
+/* ============================================================
+   Pet console — design direction "Pip's Diary" (docs/design_kit/chosen-direction-1b.html)
+   Dark desk + cream-paper canvas + a hand-written decision diary.
+   Single file, zero external requests (CSS / JS / icons / charts all inline).
+   API contract: docs/console_api.md §3 / §5
+   ============================================================ */
+
+:root{
+  /* Paper & ink */
+  --desk:#1a1a20;
+  --paper:#f6f1e7;
+  --card:#fffdf8;
+  --rail:#f1eadb;
+  --card-2:#f3ede1;
+  --line:#e4dbc8;
+  --line-2:#d8cfbd;
+  --ink:#2f2a24;
+  --ink-2:#6f6555;
+  --ink-3:#8a7f6d;
+  --ink-4:#a89c88;
+  /* Accents */
+  --clay:#e07a5f;
+  --clay-deep:#b25a44;
+  --clay-soft:#fdf3ee;
+  --clay-line:#ecc9bb;
+  --green:#7fb069;
+  --green-soft:#e9f3e4;
+  --green-line:#bcd8b2;
+  --green-ink:#4a7a3f;
+  --red:#d64545;
+  --red-shadow:#a83232;
+  --red-soft:#fbeee9;
+  --brown:#a0522d;
+  --gold:#ffd97a;
+  /* Type */
+  --mono:ui-monospace,Menlo,"SF Mono",SFMono-Regular,Consolas,"Liberation Mono",monospace;
+  --sans:system-ui,-apple-system,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+}
+
+*{box-sizing:border-box}
+html{background:var(--desk)}
+body{
+  margin:0;padding:26px 20px 40px;
+  background:var(--desk);
+  font-family:var(--sans);
+  font-size:14px;line-height:1.6;color:var(--ink);
+  -webkit-font-smoothing:antialiased;
+}
+h1,h2,h3,h4{margin:0;font-weight:800}
+button{font-family:inherit;font-size:inherit;color:inherit}
+input,select,textarea{font-family:inherit;font-size:inherit;color:inherit}
+a{color:var(--clay);text-decoration:none}
+a:hover{text-decoration:underline}
+::-webkit-scrollbar{width:10px;height:10px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:#d8cfbd;border-radius:6px;border:2px solid var(--paper)}
+::-webkit-scrollbar-thumb:hover{background:#c3b8a2}
+
+/* ---------------- Canvas ---------------- */
+/* Note: overflow:hidden must not be used here — it would trap .head's
+   position:sticky inside this box, so the header (e-stop included) would
+   scroll away. Instead head / footer each carry their own rounded corners. */
+.paper{
+  max-width:1280px;margin:0 auto;
+  background:var(--paper);
+  border-radius:14px;
+  box-shadow:0 24px 64px rgba(0,0,0,.5);
+  min-height:calc(100vh - 66px);
+  display:flex;flex-direction:column;
+}
+.mono{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.num{font-family:var(--mono);font-variant-numeric:tabular-nums}
+
+/* ---------------- Header (persistent on every page) ---------------- */
+.head{
+  position:sticky;top:0;z-index:30;
+  display:flex;align-items:center;gap:18px;
+  padding:18px 30px;
+  background:var(--paper);
+  border-bottom:2px dashed var(--line-2);
+  border-radius:14px 14px 0 0;
+  flex-wrap:wrap;
+  box-shadow:0 6px 14px -12px rgba(47,42,36,.5);
+}
+.face{
+  width:64px;height:64px;border-radius:50%;flex:none;
+  background:var(--ink);display:flex;align-items:center;justify-content:center;gap:10px;
+  cursor:default;transition:.3s;
+}
+.face .eye{width:10px;height:16px;border-radius:5px;background:var(--gold);transition:.25s;animation:blink 5.5s infinite}
+@keyframes blink{0%,92%,100%{height:16px}95%{height:3px}}
+.face.asleep{background:#3b352c}
+.face.asleep .eye{height:3px;animation:none;background:#b9a274}
+.head-who{flex:1;min-width:220px}
+.head-title{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+.head-title h1{font-size:24px;letter-spacing:.5px}
+.head-meta{font-size:14px;color:var(--ink-3)}
+.head-quote{font-size:14px;color:var(--ink-2);margin-top:2px}
+.head-status{display:flex;flex-direction:column;align-items:flex-end;gap:7px}
+.chips{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.head-estop{display:flex;flex-direction:column;align-items:flex-end;gap:5px}
+#estopHint{font-family:var(--mono);font-size:11px;color:var(--ink-4);max-width:210px;text-align:right}
+
+/* Status pills */
+.chip{
+  display:inline-flex;align-items:center;gap:6px;
+  border-radius:999px;padding:7px 14px;
+  font-size:13px;font-weight:600;
+  border:1.5px solid var(--line-2);background:var(--card);color:var(--ink-2);
+  white-space:nowrap;cursor:default;
+}
+.chip.ok{background:var(--green-soft);color:var(--green-ink);border-color:var(--green-line)}
+.chip.warn{background:var(--clay-soft);color:var(--brown);border-color:var(--clay-line)}
+.chip.bad{background:var(--red-soft);color:#b4302f;border-color:#e6b3aa}
+.chip.mute{background:var(--card-2);color:var(--ink-3);border-color:var(--line-2)}
+.chip.tap{cursor:pointer;transition:.15s}
+.chip.tap:hover{border-color:var(--clay);color:var(--clay)}
+.chip.tiny{font-size:12px;padding:4px 11px;font-weight:500}
+#chipDnd{display:none}
+#chipDnd.show{display:inline-flex}
+
+/* Emergency stop */
+.estop{
+  background:var(--red);color:#fff;border:none;border-radius:14px;
+  font-size:16px;font-weight:800;padding:14px 26px;letter-spacing:1px;
+  box-shadow:0 4px 0 var(--red-shadow);cursor:pointer;transition:.08s;white-space:nowrap;
+}
+.estop:hover{background:#e05252}
+.estop:active{transform:translateY(4px);box-shadow:0 0 0 var(--red-shadow)}
+.estop.fired{animation:firedFlash .7s ease}
+@keyframes firedFlash{
+  0%{box-shadow:0 4px 0 var(--red-shadow),0 0 0 0 rgba(214,69,69,.55)}
+  60%{box-shadow:0 4px 0 var(--red-shadow),0 0 0 22px rgba(214,69,69,0)}
+  100%{box-shadow:0 4px 0 var(--red-shadow)}
+}
+
+/* Offline banner */
+.offline-strip{
+  display:none;padding:8px 30px;text-align:center;font-size:13px;
+  background:var(--red-soft);color:#a83232;border-bottom:2px dashed #e6b3aa;
+}
+body.offline .offline-strip{display:block}
+
+/* ---------------- Page container ---------------- */
+main{flex:1;min-height:0}
+.page{display:none;animation:fadeUp .22s ease}
+.page.active{display:block}
+@keyframes fadeUp{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:none}}
+
+/* ---------------- Bottom nav chips ---------------- */
+.navchips{display:flex;gap:8px;flex-wrap:wrap}
+.navchips button{
+  flex:1;min-width:70px;text-align:center;white-space:nowrap;
+  background:var(--card);border:1.5px solid var(--line);border-radius:12px;
+  padding:10px 6px;font-size:12.5px;color:var(--ink-2);cursor:pointer;transition:.15s;
+}
+.navchips button:hover{border-color:var(--clay-line);color:var(--clay);transform:translateY(-1px)}
+.navchips button.on{background:var(--clay-soft);border-color:var(--clay);color:var(--clay);font-weight:700}
+.navchips button.back{background:var(--card-2);border-style:dashed}
+.navchips.sub{padding:16px 30px 0}
+
+/* ---------------- Diary page ---------------- */
+.diary{display:grid;grid-template-columns:1.5fr 1fr;min-height:0}
+.feed-col{padding:24px 30px 22px;border-right:2px dashed var(--line-2);display:flex;flex-direction:column;min-width:0}
+.feed-head{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+.feed-head .t{font-size:15px;font-weight:800;color:var(--ink)}
+.feed-head .s{font-size:13px;color:var(--ink-3)}
+.feed-links{margin-left:auto;display:flex;gap:12px;flex-wrap:wrap}
+.feed-links a{font-size:12px;color:var(--ink-3);cursor:pointer}
+.feed-links a:hover{color:var(--clay)}
+.feed-links a.warnlink:hover{color:var(--red)}
+.feed{flex:1;display:flex;flex-direction:column;min-height:280px}
+
+.entry{display:flex;gap:16px;padding:13px 0}
+.entry .when{
+  font-family:var(--mono);font-size:14px;color:var(--ink-3);
+  width:56px;flex:none;padding-top:3px;font-variant-numeric:tabular-nums;
+}
+.bubble{
+  flex:1;min-width:0;background:var(--card);border:1.5px solid var(--line);
+  border-radius:4px 16px 16px 16px;padding:13px 18px;
+}
+.bubble .say{font-size:15px;color:var(--ink);line-height:1.7;word-break:break-word}
+.bubble .foot{
+  font-size:12px;color:var(--ink-3);margin-top:6px;font-family:var(--mono);
+  word-break:break-all;white-space:pre-wrap;line-height:1.55;
+}
+.bubble .tag{
+  display:inline-block;margin-left:8px;vertical-align:1px;
+  border-radius:999px;padding:1px 9px;font-size:11px;font-weight:700;
+  border:1.5px solid var(--clay-line);background:var(--clay-soft);color:var(--clay);
+  font-family:var(--sans);
+}
+.bubble .tag.chat{border-color:#bcd8b2;background:var(--green-soft);color:var(--green-ink)}
+.bubble .tag.manual{border-color:var(--line-2);background:var(--card-2);color:var(--ink-2)}
+.entry.warm .bubble{background:var(--clay-soft);border-color:var(--clay-line)}
+.entry.danger .bubble{background:var(--clay-soft);border-color:var(--red);box-shadow:0 2px 0 rgba(214,69,69,.18)}
+.entry.danger .say{color:#a83232;font-weight:600}
+.entry.quiet{opacity:.45}
+.entry.quiet .say{font-size:13.5px;color:var(--ink-2)}
+.entry.sup{opacity:.5}
+.entry.sup .bubble{background:var(--card-2);border-style:dashed;border-color:var(--line-2)}
+.entry.sup .say{color:var(--ink-2)}
+.entry.pending .bubble{background:var(--card-2);border-style:dashed}
+
+.dots{display:inline-flex;gap:5px;align-items:center;vertical-align:middle;margin-left:6px}
+.dots i{width:6px;height:6px;border-radius:50%;background:var(--ink-4);animation:hop 1.2s infinite}
+.dots i:nth-child(2){animation-delay:.18s}
+.dots i:nth-child(3){animation-delay:.36s}
+@keyframes hop{0%,80%,100%{opacity:.3;transform:translateY(0)}40%{opacity:1;transform:translateY(-3px)}}
+
+.say-row{display:flex;gap:10px;padding-top:14px;margin-top:8px;border-top:2px dashed var(--line-2)}
+.say-row input{
+  flex:1;background:var(--card);border:1.5px solid var(--line-2);border-radius:999px;
+  padding:13px 20px;font-size:14px;outline:none;min-width:0;transition:.15s;
+}
+.say-row input::placeholder{color:var(--ink-4)}
+.say-row input:focus{border-color:var(--clay)}
+.say-row input:disabled{background:var(--card-2);color:var(--ink-3)}
+
+.rail{background:var(--rail);padding:24px 26px;display:flex;flex-direction:column;gap:16px;min-width:0}
+
+/* Sitting-time ring card */
+.card{background:var(--card);border:1.5px solid var(--line);border-radius:16px;padding:18px 20px;min-width:0}
+.card-t{font-size:14px;font-weight:800;color:var(--ink);margin-bottom:12px;display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.card-t .s{font-weight:400;color:var(--ink-3);font-size:12px}
+.card-t .r{margin-left:auto;font-size:12px;font-weight:400;color:var(--ink-3);font-family:var(--mono)}
+.sit-top{display:flex;align-items:center;gap:18px}
+.ring{
+  position:relative;width:84px;height:84px;flex:none;border-radius:50%;
+  background:conic-gradient(var(--clay) 0 0%,var(--line) 0% 100%);
+  display:flex;align-items:center;justify-content:center;transition:.4s;
+}
+.ring-in{
+  width:64px;height:64px;border-radius:50%;background:var(--card);
+  display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1.1;
+}
+.ring-num{font-family:var(--mono);font-size:22px;font-weight:800;color:var(--ink)}
+.ring-unit{font-size:10px;color:var(--ink-3)}
+.sit-txt{font-size:14px;color:var(--ink-2);line-height:1.8;min-width:0}
+.sit-txt b{color:var(--ink)}
+.sit-txt .clay{color:var(--clay)}
+.sit-foot{
+  margin-top:12px;padding-top:10px;border-top:2px dashed var(--line);
+  font-size:12.5px;color:var(--ink-3);display:flex;gap:10px;flex-wrap:wrap;align-items:center;
+}
+
+/* Toggle switches */
+.gate-row{display:flex;align-items:center;gap:12px;padding:5px 0}
+.gate-row .lab{font-size:14px;color:var(--ink);min-width:0}
+.gate-row.off .lab{color:var(--ink-3)}
+.gate-row .hint{font-size:11.5px;color:var(--ink-4);display:block}
+.toggle{position:relative;width:44px;height:26px;flex:none;display:inline-block}
+.toggle input{position:absolute;opacity:0;width:0;height:0}
+.toggle .track{
+  position:absolute;inset:0;border-radius:13px;background:#cfc4ae;cursor:pointer;transition:.22s;
+}
+.toggle .track:after{
+  content:"";position:absolute;left:3px;top:3px;width:20px;height:20px;border-radius:50%;
+  background:#fff;transition:.22s;box-shadow:0 1px 3px rgba(47,42,36,.28);
+}
+.toggle input:checked + .track{background:var(--green)}
+.toggle input:checked + .track:after{transform:translateX(18px)}
+.toggle input:disabled + .track{opacity:.5;cursor:not-allowed}
+
+/* Speak for Pip */
+.pchips{display:flex;flex-wrap:wrap;gap:8px}
+.pchips button{
+  border:1.5px solid var(--line-2);border-radius:999px;padding:7px 14px;font-size:13px;
+  color:var(--ink-2);background:var(--paper);cursor:pointer;transition:.15s;
+}
+.pchips button:hover{border-color:var(--clay);color:var(--clay);background:var(--clay-soft)}
+.pchips button.more{border-color:var(--clay);color:var(--clay);background:var(--clay-soft)}
+.say-line{display:flex;gap:10px;margin-top:12px;align-items:center}
+.say-line input{
+  flex:1;min-width:0;border:none;border-bottom:1.5px solid var(--line-2);background:transparent;
+  padding:6px 2px;font-size:13px;outline:none;
+}
+.say-line input::placeholder{color:var(--ink-4)}
+.say-line input:focus{border-bottom-color:var(--clay)}
+.say-line button{
+  border:none;background:transparent;color:var(--clay);font-size:13px;font-weight:700;cursor:pointer;
+  white-space:nowrap;
+}
+.say-line select{
+  border:1.5px solid var(--line-2);border-radius:999px;background:var(--paper);
+  padding:4px 8px;font-size:12px;color:var(--ink-2);cursor:pointer;outline:none;
+}
+
+/* ---------------- Sub-pages ---------------- */
+.sheet{padding:18px 30px 26px;display:flex;flex-direction:column;gap:16px}
+.grid{display:grid;gap:16px}
+.g2{grid-template-columns:1fr 1fr}
+.g3{grid-template-columns:repeat(3,1fr)}
+.g21{grid-template-columns:2fr 1fr}
+.g12{grid-template-columns:1fr 2fr}
+@media(max-width:1080px){
+  .diary{grid-template-columns:1fr}
+  .feed-col{border-right:none;border-bottom:2px dashed var(--line-2)}
+  .g2,.g3,.g21,.g12{grid-template-columns:1fr}
+  .head{gap:12px}
+}
+
+.kv{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:7px 0;font-size:13.5px}
+.kv + .kv{border-top:2px dashed var(--line)}
+.kv .k{color:var(--ink-2)}
+.kv .v{font-family:var(--mono);color:var(--ink);font-variant-numeric:tabular-nums}
+.dash{height:0;border-top:2px dashed var(--line);margin:13px 0}
+.big{font-family:var(--mono);font-size:34px;font-weight:800;color:var(--ink);line-height:1.15;font-variant-numeric:tabular-nums}
+.big.sm{font-size:24px}
+.big.lg{font-size:44px}
+.unit{font-size:14px;color:var(--ink-3);margin-left:4px;font-family:var(--sans);font-weight:500}
+.note{font-size:12px;color:var(--ink-3);margin-top:5px}
+.hint{font-size:12px;color:var(--ink-4)}
+.ok-ink{color:var(--green-ink)}.red-ink{color:var(--red)}.brown-ink{color:var(--brown)}.clay-ink{color:var(--clay)}
+.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.col{display:flex;flex-direction:column;gap:10px}
+.spacer{margin-left:auto}
+
+.blank{
+  padding:26px 14px;text-align:center;color:var(--ink-4);font-size:13px;
+  border:2px dashed var(--line);border-radius:12px;background:var(--paper);
+}
+.blank .ic{font-size:26px;display:block;margin-bottom:7px;opacity:.7}
+
+/* Buttons */
+.btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:7px;
+  padding:9px 16px;border-radius:10px;cursor:pointer;white-space:nowrap;
+  background:var(--card);border:1.5px solid var(--line-2);color:var(--ink);
+  font-size:13px;font-weight:600;transition:.14s;
+}
+.btn:hover:not(:disabled){border-color:var(--clay);color:var(--clay);transform:translateY(-1px)}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.btn.clay{background:var(--clay);border-color:var(--clay);color:#fff;box-shadow:0 3px 0 var(--clay-deep)}
+.btn.clay:hover:not(:disabled){background:#e88a71;color:#fff;transform:translateY(-1px)}
+.btn.clay:active:not(:disabled){transform:translateY(3px);box-shadow:0 0 0 var(--clay-deep)}
+.btn.green{background:var(--green-soft);border-color:var(--green-line);color:var(--green-ink)}
+.btn.green:hover:not(:disabled){border-color:var(--green);color:var(--green-ink)}
+.btn.red{background:var(--red);border-color:var(--red);color:#fff;box-shadow:0 3px 0 var(--red-shadow)}
+.btn.red:hover:not(:disabled){background:#e05252;color:#fff}
+.btn.red:active:not(:disabled){transform:translateY(3px);box-shadow:0 0 0 var(--red-shadow)}
+.btn.sm{padding:5px 12px;font-size:12px;border-radius:8px}
+.btn.block{width:100%}
+.btn.on{border-color:var(--clay);color:var(--clay);background:var(--clay-soft)}
+
+/* Form controls */
+input[type=text],input[type=number],input[type=time],select,textarea{
+  background:var(--card);border:1.5px solid var(--line-2);border-radius:10px;
+  padding:8px 12px;outline:none;transition:.15s;min-width:0;color:var(--ink);
+}
+input[type=text]:focus,input[type=number]:focus,input[type=time]:focus,select:focus,textarea:focus{
+  border-color:var(--clay);box-shadow:0 0 0 3px rgba(224,122,95,.14);
+}
+input::placeholder,textarea::placeholder{color:var(--ink-4)}
+textarea{resize:vertical;line-height:1.6}
+select{cursor:pointer}
+input[type=number]{font-family:var(--mono)}
+.field{display:flex;flex-direction:column;gap:6px}
+.field label{font-size:12px;color:var(--ink-2)}
+
+input[type=range]{
+  -webkit-appearance:none;appearance:none;width:100%;height:6px;border-radius:4px;
+  background:var(--line);outline:none;cursor:pointer;
+}
+input[type=range]::-webkit-slider-thumb{
+  -webkit-appearance:none;width:18px;height:18px;border-radius:50%;
+  background:var(--clay);border:3px solid var(--card);cursor:pointer;
+  box-shadow:0 0 0 1.5px var(--clay);
+}
+input[type=range]::-moz-range-thumb{
+  width:14px;height:14px;border-radius:50%;background:var(--clay);
+  border:3px solid var(--card);cursor:pointer;
+}
+input[type=range]:disabled{opacity:.4}
+.slider{display:flex;flex-direction:column;gap:7px;padding:8px 0}
+.slider .lab{display:flex;align-items:center;justify-content:space-between;font-size:13.5px;color:var(--ink-2)}
+.slider .lab .val{font-family:var(--mono);color:var(--clay);font-weight:700}
+
+.paper-code{
+  font-family:var(--mono);font-size:12px;background:var(--paper);
+  border:1.5px solid var(--line);border-radius:8px;padding:3px 8px;color:var(--brown);
+  word-break:break-all;
+}
+.paper-code.block{display:block;padding:11px 13px;white-space:pre-wrap;line-height:1.6;color:var(--ink)}
+
+/* D-pad / expressions */
+.dpad{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;max-width:300px;margin:0 auto}
+.dpad button{
+  aspect-ratio:1;display:grid;place-items:center;font-size:26px;
+  border-radius:14px;background:var(--paper);border:1.5px solid var(--line-2);
+  cursor:pointer;transition:.13s;color:var(--ink);
+}
+.dpad button:hover{border-color:var(--clay);color:var(--clay);background:var(--clay-soft);transform:translateY(-2px)}
+.dpad button:active{transform:scale(.94)}
+.dpad button.stop{background:var(--red-soft);border-color:#e6b3aa;color:#b4302f;font-size:22px}
+.dpad button.stop:hover{background:#f6ddd6;border-color:var(--red);color:var(--red)}
+.dpad .void{visibility:hidden}
+
+.emo-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(100px,1fr));gap:10px}
+.emo-grid button{
+  display:flex;flex-direction:column;align-items:center;gap:5px;padding:12px 6px;
+  border-radius:14px;background:var(--paper);border:1.5px solid var(--line-2);
+  cursor:pointer;transition:.13s;font-size:12.5px;color:var(--ink-2);
+}
+.emo-grid button .e{font-size:27px;line-height:1}
+.emo-grid button:hover{border-color:var(--clay);color:var(--clay);background:var(--clay-soft);transform:translateY(-2px)}
+
+/* Persona cards */
+.persona-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+.persona{
+  padding:15px 12px;border-radius:14px;cursor:pointer;text-align:center;
+  background:var(--paper);border:1.5px solid var(--line-2);transition:.16s;
+}
+.persona .pe{font-size:29px;line-height:1.2}
+.persona b{display:block;margin:5px 0 3px;font-size:14px}
+.persona span{font-size:11.5px;color:var(--ink-3);display:block;line-height:1.5}
+.persona:hover{border-color:var(--clay-line);transform:translateY(-2px)}
+.persona.sel{background:var(--clay-soft);border-color:var(--clay);box-shadow:0 3px 0 rgba(224,122,95,.25)}
+.persona.sel b{color:var(--clay)}
+
+/* Charts */
+.chart{width:100%;display:block;overflow:visible}
+.chart text{font-family:var(--mono);fill:var(--ink-3)}
+.gridline{stroke:var(--line);stroke-width:1.2;stroke-dasharray:3 4}
+.axisline{stroke:var(--line-2);stroke-width:1.2}
+.hours-sel{display:flex;gap:6px;margin-left:auto}
+.hours-sel button{
+  padding:3px 11px;font-size:12px;border-radius:999px;cursor:pointer;
+  background:var(--paper);border:1.5px solid var(--line-2);color:var(--ink-2);
+}
+.hours-sel button.on{border-color:var(--clay);color:var(--clay);background:var(--clay-soft);font-weight:700}
+
+.ring-wrap{display:flex;align-items:center;gap:18px}
+.ring.lg{width:104px;height:104px}
+.ring.lg .ring-in{width:78px;height:78px}
+.evt-list{max-height:200px;overflow-y:auto;font-size:12.5px}
+.evt{display:flex;align-items:center;gap:10px;padding:6px 0}
+.evt + .evt{border-top:2px dashed var(--line)}
+.evt .t{font-family:var(--mono);color:var(--ink-4);font-size:11.5px}
+.evt .k{font-family:var(--mono);color:var(--brown)}
+.evt .r{margin-left:auto;font-size:12px}
+
+/* Demo steps */
+.steps{display:flex;flex-direction:column;gap:9px;margin-top:12px}
+.step{
+  display:flex;align-items:center;gap:12px;padding:11px 14px;border-radius:12px;
+  background:var(--paper);border:1.5px solid var(--line-2);transition:.2s;font-size:13.5px;
+}
+.step .n{
+  width:24px;height:24px;flex:none;border-radius:50%;display:grid;place-items:center;
+  font-family:var(--mono);font-size:12px;background:var(--line);color:var(--ink-2);
+}
+.step .st{margin-left:auto;font-size:12px;color:var(--ink-4);font-family:var(--mono)}
+.step.run{border-color:var(--clay);background:var(--clay-soft)}
+.step.run .n{background:var(--clay);color:#fff;font-weight:700}
+.step.done{border-color:var(--green-line);background:var(--green-soft)}
+.step.done .n{background:var(--green);color:#fff;font-weight:700}
+.step.fail{border-color:#e6b3aa;background:var(--red-soft)}
+.step.fail .n{background:var(--red);color:#fff}
+.progress{height:8px;border-radius:5px;background:var(--line);overflow:hidden;margin-top:12px}
+.progress i{display:block;height:100%;width:0%;border-radius:5px;background:var(--clay);transition:width .45s ease}
+
+/* State machine */
+.fsm-node rect{transition:.3s}
+.fsm-edge{stroke:var(--ink-3);stroke-width:1.8;fill:none;stroke-dasharray:6 5}
+.fsm-edge.hot{stroke:var(--clay);stroke-width:2.6;stroke-dasharray:none}
+.fsm-edge.flow{stroke-dasharray:9 7;animation:flow 1.05s linear infinite}
+@keyframes flow{to{stroke-dashoffset:-32}}
+.fsm-label{font-family:var(--mono);font-size:11px;fill:var(--ink-3)}
+
+/* Health check / logs */
+.hc{display:flex;align-items:center;gap:12px;padding:12px 14px;border-radius:12px;
+  background:var(--paper);border:1.5px solid var(--line-2)}
+.hc .ico{font-size:18px}
+.hc .nm{font-family:var(--mono);font-weight:700;width:46px;flex:none}
+.hc .de{font-size:12.5px;color:var(--ink-2);flex:1;min-width:0;word-break:break-word}
+.hc .ms{font-family:var(--mono);font-size:11.5px;color:var(--ink-4)}
+.hc.ok{border-color:var(--green-line);background:var(--green-soft)}
+.hc.bad{border-color:#e6b3aa;background:var(--red-soft)}
+
+.logbox{
+  height:min(560px,62vh);overflow-y:auto;background:var(--card);
+  border:1.5px solid var(--line);border-radius:12px;padding:12px 14px;
+  font-family:var(--mono);font-size:12px;line-height:1.65;
+}
+.logline{white-space:pre-wrap;word-break:break-word;color:#4a4237}
+.logline.err{color:var(--red)}
+.logline.warn{color:var(--brown)}
+
+/* Footer */
+footer{
+  padding:16px 30px 22px;text-align:center;color:var(--ink-4);font-size:12px;
+  border-top:2px dashed var(--line-2);
+  border-radius:0 0 14px 14px;background:var(--paper);
+}
+footer .sep{margin:0 7px;opacity:.6}
+
+/* Toast / modals (paper-slip style) */
+#toasts{position:fixed;right:20px;bottom:20px;z-index:200;display:flex;flex-direction:column;gap:10px;max-width:min(390px,82vw)}
+.toast{
+  padding:12px 16px;border-radius:4px 14px 14px 14px;font-size:13px;
+  background:var(--card);border:1.5px solid var(--line-2);color:var(--ink);
+  box-shadow:0 12px 28px rgba(0,0,0,.35);animation:slideIn .25s ease;
+  display:flex;align-items:center;gap:9px;
+}
+.toast.err{background:var(--red-soft);border-color:#e6b3aa;color:#a83232}
+.toast.ok{background:var(--green-soft);border-color:var(--green-line);color:var(--green-ink)}
+.toast.out{animation:slideOut .3s ease forwards}
+@keyframes slideIn{from{opacity:0;transform:translateX(22px) rotate(1.5deg)}to{opacity:1;transform:none}}
+@keyframes slideOut{to{opacity:0;transform:translateX(22px)}}
+
+.modal{
+  position:fixed;inset:0;z-index:250;display:none;align-items:center;justify-content:center;padding:20px;
+  background:rgba(26,26,32,.72);
+}
+.modal.show{display:flex}
+.modal .box{
+  width:min(460px,100%);background:var(--paper);border:1.5px solid var(--line-2);
+  border-radius:16px;padding:24px;box-shadow:0 28px 60px rgba(0,0,0,.55);
+}
+.modal .box.wide{width:min(640px,100%)}
+.modal h3{font-size:17px;margin-bottom:10px}
+.modal p{font-size:12.5px;color:var(--ink-2);margin:0 0 14px;line-height:1.7}
+.modal input[type=text]{width:100%;font-family:var(--mono)}
+.modal .acts{display:flex;gap:10px;justify-content:flex-end;margin-top:18px}
+.chat-history{max-height:52vh;overflow-y:auto;display:flex;flex-direction:column;gap:10px;padding-right:4px}
+.msg{display:flex;gap:9px;max-width:86%}
+.msg.me{align-self:flex-end;flex-direction:row-reverse}
+.msg .av{width:28px;height:28px;flex:none;border-radius:50%;display:grid;place-items:center;
+  font-size:15px;background:var(--card);border:1.5px solid var(--line-2)}
+.msg .txt{
+  padding:9px 13px;font-size:13.5px;line-height:1.65;white-space:pre-wrap;word-break:break-word;
+  background:var(--card);border:1.5px solid var(--line);border-radius:4px 14px 14px 14px;
+}
+.msg.me .txt{background:var(--clay-soft);border-color:var(--clay-line);border-radius:14px 4px 14px 14px}
+
+.spin{display:inline-block;animation:spin .9s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+</style>
+</head>
+<body>
+
+<div class="paper">
+
+  <!-- ===================== Persistent header ===================== -->
+  <header class="head">
+    <div class="face" id="petFace" title="Pet"><span class="eye"></span><span class="eye"></span></div>
+
+    <div class="head-who">
+      <div class="head-title">
+        <h1 id="petTitle">Pip's Diary</h1>
+        <span class="head-meta" id="headMeta">--/-- · --- · haven't seen them yet</span>
+      </div>
+      <div class="head-quote" id="headQuote">“No word from the Pi yet… you could inject a state from the Demo page.”</div>
+    </div>
+
+    <div class="head-status">
+      <div class="chips">
+        <span class="chip mute" id="chipPi" title="Online if the last /pi/upload was &lt; 15s ago">Pi ● no word yet</span>
+        <span class="chip mute" id="chipLlm" title="LLM decision-chain status">Brain ● hasn't spoken</span>
+        <span class="chip mute" id="chipEdge" title="Desk-edge infrared detection">Edge · unknown</span>
+        <span class="chip warn" id="chipDnd" title="Do Not Disturb is on: sensor-triggered reminders are skipped">😴 Do Not Disturb<span class="mono" id="dndLeft"></span></span>
+      </div>
+      <div class="chips">
+        <span class="chip tiny tap" id="chipSecret" title="Click to set the access key">🔑 <span id="secretText">Not paired</span></span>
+        <span class="chip tiny mute" id="chipPc" title="Online if the last /pc/upload was &lt; 30s ago">💻 PC capture --</span>
+      </div>
+    </div>
+
+    <div class="head-estop">
+      <button class="estop" id="estop">✋ Emergency Stop</button>
+      <div id="estopHint">Never gated by the movement switch</div>
+    </div>
+  </header>
+
+  <div class="offline-strip">⚠ Lost contact with the PC service, retrying… (the numbers below may be stale)</div>
+
+  <!-- Sub-page nav (hidden on the diary page, where nav sits at the bottom of the right rail) -->
+  <nav class="navchips sub" id="navSub"></nav>
+
+  <main>
+
+    <!-- ===================== Diary (home · A2 + B6 merged) ===================== -->
+    <section class="page" id="page-diary">
+      <div class="diary">
+
+        <div class="feed-col">
+          <div class="feed-head">
+            <span class="t">What happened today</span>
+            <span class="s">Decision diary · written by <span id="feedPetName">Pip</span> · <span id="feedMeta">0 entries</span></span>
+            <span class="feed-links">
+              <a id="linkChatLog" title="View the full conversation history with the pet (A3)">📜 Chat log</a>
+              <a id="linkExportChat" title="Export chat CSV">⬇ Export chat</a>
+              <a id="linkExportDec" title="Export decisions CSV">⬇ Export diary</a>
+              <a id="linkClearChat" class="warnlink" title="Clear chat history">🗑 Clear chat</a>
+            </span>
+          </div>
+
+          <div class="feed" id="diaryFeed">
+            <div class="blank"><span class="ic">🫧</span>Nothing written down yet — inject a state from the <b>Demo</b> page, or just say something to it</div>
+          </div>
+
+          <div class="say-row">
+            <input type="text" id="chatText" placeholder="Say something to Pip… (shares memory with voice chat)" autocomplete="off">
+            <button class="btn clay" id="chatSend">Tell it</button>
+          </div>
+        </div>
+
+        <aside class="rail">
+          <!-- Sitting-time ring card -->
+          <div class="card">
+            <div class="sit-top">
+              <div class="ring" id="sitRing">
+                <div class="ring-in"><span class="ring-num" id="sitMin">--</span><span class="ring-unit">min</span></div>
+              </div>
+              <div class="sit-txt">
+                <b id="sitLead">-- minutes together today</b><br>
+                <span id="sitApp">Current app: -- · -- min straight</span><br>
+                <span id="sitTh">Nudges at: -- / -- / -- min</span><br>
+              </div>
+            </div>
+            <div class="sit-foot" id="sitFoot">
+              <span id="sitMood">😶 Haven't seen their face yet</span>
+              <span class="mono spacer" id="sitTs">--:--:--</span>
+            </div>
+          </div>
+
+          <!-- Our promises (B1 privacy switches) -->
+          <div class="card">
+            <div class="card-t">Our promises <span class="s">Privacy switches · really enforced server-side</span></div>
+            <div class="col" style="gap:4px">
+              <div class="gate-row" id="gate-camera_enabled">
+                <label class="toggle"><input type="checkbox" data-gate="camera_enabled"><span class="track"></span></label>
+                <span class="lab">You may see my face (camera)<span class="hint">Off: emotion is pinned to Neutral and never fed to the brain</span></span>
+              </div>
+              <div class="gate-row" id="gate-voice_enabled">
+                <label class="toggle"><input type="checkbox" data-gate="voice_enabled"><span class="track"></span></label>
+                <span class="lab">You may hear me speak (voice)<span class="hint">Off: the voice and read-aloud endpoints return 403</span></span>
+              </div>
+              <div class="gate-row" id="gate-move_enabled">
+                <label class="toggle"><input type="checkbox" data-gate="move_enabled"><span class="track"></span></label>
+                <span class="lab">You may roam the desk (movement)<span class="hint">Off: movement commands are blocked; the emergency stop always passes</span></span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Speak for Pip (B5) -->
+          <div class="card">
+            <div class="card-t">Speak for <span id="speakPetName">Pip</span> <span class="s">12 preset voice clips</span></div>
+            <div class="pchips" id="presetChips"></div>
+            <div class="say-line">
+              <input type="text" id="sayText" placeholder="Or type a line for it to read out…" autocomplete="off">
+              <select id="sayTone" title="Tone">
+                <option value="normal">Normal</option>
+                <option value="friendly" selected>Friendly</option>
+                <option value="warning">Warning</option>
+              </select>
+              <button id="sayBtn">▶ Say</button>
+            </div>
+          </div>
+
+          <nav class="navchips" id="navDiary"></nav>
+        </aside>
+
+      </div>
+    </section>
+
+    <!-- ===================== Data ===================== -->
+    <section class="page" id="page-data">
+      <div class="sheet">
+
+        <div class="grid g21">
+          <div class="card">
+            <div class="card-t">What they used today <span class="s">D1 · Time per app</span></div>
+            <div id="usageBars"><div class="blank"><span class="ic">📭</span>No usage recorded today</div></div>
+          </div>
+          <div class="card">
+            <div class="card-t">Today's total <span class="s">D1</span></div>
+            <div><span class="big lg" id="dataTodayMin">--</span><span class="unit">min</span></div>
+            <div class="note" id="dataTodayH">≈ -- h</div>
+            <div class="dash"></div>
+            <div class="kv"><span class="k">Apps</span><span class="v" id="dataAppCount">--</span></div>
+            <div class="kv"><span class="k">Samples</span><span class="v" id="dataSamples">--</span></div>
+            <div class="kv"><span class="k">Current app</span><span class="v" id="dataCurApp">--</span></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-t">Today's timeline <span class="s">D1 · App-switch band</span></div>
+          <div id="usageBand"><div class="blank"><span class="ic">📭</span>No timeline samples yet</div></div>
+        </div>
+
+        <div class="card">
+          <div class="card-t">Their mood, up and down <span class="s">A5</span>
+            <span class="hours-sel" id="emoHours">
+              <button data-h="1">1 h</button>
+              <button data-h="6">6 h</button>
+              <button data-h="24" class="on">24 h</button>
+            </span>
+          </div>
+          <div id="emoChart"><div class="blank"><span class="ic">📭</span>No emotion samples yet</div></div>
+        </div>
+
+        <div class="grid g2">
+          <div class="card">
+            <div class="card-t">Did they listen to me <span class="s">D2 · Reminder response rate</span></div>
+            <div class="ring-wrap">
+              <div class="ring lg" id="effRing">
+                <div class="ring-in"><span class="ring-num" id="effRingNum">--</span><span class="ring-unit">%</span></div>
+              </div>
+              <div style="flex:1;min-width:0">
+                <div><span class="big" id="effRate">--</span><span class="unit">%</span></div>
+                <div class="note" id="effCount">-- / -- reminders answered</div>
+                <div class="note" id="effWindow">Observation window -- min</div>
+              </div>
+            </div>
+            <div class="dash"></div>
+            <div class="evt-list" id="effEvents"><div class="blank">No reminder events yet</div></div>
+          </div>
+
+          <div class="card">
+            <div class="card-t">The brain's bill <span class="s">F1 · LLM metrics</span></div>
+            <div class="grid" style="grid-template-columns:repeat(2,1fr);gap:12px">
+              <div><div class="note" style="margin:0">Calls</div><div class="big sm" id="mCalls">--</div></div>
+              <div><div class="note" style="margin:0">Errors</div><div class="big sm" id="mFail">--</div></div>
+              <div><div class="note" style="margin:0">Avg latency</div><div class="big sm" id="mLat">--</div></div>
+              <div><div class="note" style="margin:0">Total tokens</div><div class="big sm" id="mTok">--</div></div>
+            </div>
+            <div class="note mono" id="mSplit">prompt -- / completion --</div>
+            <div class="dash"></div>
+            <div class="row">
+              <label class="hint">Unit price</label>
+              <input type="number" id="tokenPrice" value="8" min="0" step="0.5" style="width:92px">
+              <span class="hint">CNY / 1M tokens</span>
+              <span class="spacer"><span class="hint">est. </span><span class="big sm clay-ink" id="mCost">--</span><span class="unit">CNY</span></span>
+            </div>
+            <div class="note" id="mErr"></div>
+          </div>
+        </div>
+
+        <div class="grid g2">
+          <div class="card">
+            <div class="card-t">A little write-up for them <span class="s">D3 · Daily / weekly report</span></div>
+            <div class="row">
+              <button class="btn clay" id="repToday">📅 Today's recap</button>
+              <button class="btn" id="repWeek">🗓 This week's report</button>
+              <button class="btn green spacer" id="repSay" style="display:none">🔊 Read it to them</button>
+            </div>
+            <div class="dash"></div>
+            <div id="repBox"><div class="blank"><span class="ic">📄</span>Tap a button above and it will write one in its current persona's voice</div></div>
+          </div>
+
+          <div class="card">
+            <div class="card-t">Take these records with you <span class="s">D4 · Manual export</span></div>
+            <div class="grid" style="grid-template-columns:repeat(2,1fr);gap:10px">
+              <button class="btn" data-export="decisions">🧠 Decisions CSV</button>
+              <button class="btn" data-export="emotion">💗 Emotion history CSV</button>
+              <button class="btn" data-export="usage">🖥 Usage records CSV</button>
+              <button class="btn" data-export="chat">💬 Chat log CSV</button>
+            </div>
+            <div class="note">Exported as UTF-8 BOM CSV, so Excel opens it directly; the files come only from the local data/ directory.</div>
+          </div>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- ===================== Remote ===================== -->
+    <section class="page" id="page-remote">
+      <div class="sheet">
+        <div class="grid g12">
+          <div class="card">
+            <div class="card-t">Take it for a walk <span class="s">B3 · Directional remote</span></div>
+            <div class="dpad">
+              <span class="void"></span>
+              <button data-move="forward" title="Forward">↑</button>
+              <span class="void"></span>
+              <button data-move="left" title="Turn left">←</button>
+              <button data-move="stop" class="stop" title="Stop">⏹</button>
+              <button data-move="right" title="Turn right">→</button>
+              <span class="void"></span>
+              <button data-move="backward" title="Backward">↓</button>
+              <span class="void"></span>
+            </div>
+            <div class="dash"></div>
+            <div class="slider">
+              <div class="lab"><span>Speed</span><span class="val" id="spdVal">0.50</span></div>
+              <input type="range" id="spd" min="0" max="1" step="0.05" value="0.5">
+            </div>
+            <div class="row">
+              <label class="hint">Duration</label>
+              <input type="number" id="dur" value="2" min="0.2" max="10" step="0.2" style="width:86px">
+              <span class="hint">s</span>
+            </div>
+            <div class="note">Movement is gated by the “You may roam the desk” switch; stop and emergency stop always pass.</div>
+          </div>
+
+          <div class="card">
+            <div class="card-t">Swap its face <span class="s">B4 · Expression control</span></div>
+            <div class="emo-grid" id="emoGrid"></div>
+            <div class="note">Switches the expression image on the Raspberry Pi screen; never gated by the movement switch.</div>
+            <div class="dash"></div>
+            <div class="card-t">Say something <span class="s">B5 · Also in the diary right rail</span></div>
+            <div class="row">
+              <input type="text" id="sayText2" placeholder="Type a line for the pet to read out…" style="flex:1;min-width:180px">
+              <select id="sayTone2">
+                <option value="normal">Normal</option>
+                <option value="friendly" selected>Friendly</option>
+                <option value="warning">Warning</option>
+              </select>
+              <button class="btn clay" id="sayBtn2">🔊 Read aloud</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== Settings ===================== -->
+    <section class="page" id="page-settings">
+      <div class="sheet">
+        <div class="grid g2">
+          <div class="card">
+            <div class="card-t">When to speak up <span class="s">C1 · Sitting thresholds &amp; cooldown</span></div>
+            <div class="slider">
+              <div class="lab"><span>🌱 A gentle nudge</span><span class="val" id="thGentleVal">-- min</span></div>
+              <input type="range" id="thGentle" min="5" max="240" step="5" value="30">
+            </div>
+            <div class="slider">
+              <div class="lab"><span>💪 A serious word</span><span class="val" id="thFirmVal">-- min</span></div>
+              <input type="range" id="thFirm" min="5" max="240" step="5" value="60">
+            </div>
+            <div class="slider">
+              <div class="lab"><span>🚨 You must stand up</span><span class="val" id="thUrgentVal">-- min</span></div>
+              <input type="range" id="thUrgent" min="5" max="240" step="5" value="90">
+            </div>
+            <div class="dash"></div>
+            <div class="slider">
+              <div class="lab"><span>❄️ How long I hold my tongue after</span><span class="val" id="cooldownVal">-- min</span></div>
+              <input type="range" id="cooldown" min="0" max="120" step="1" value="10">
+            </div>
+            <div class="note">The three thresholds are sorted ascending and snapped to multiples of 5 (validated server-side).</div>
+          </div>
+
+          <div class="card">
+            <div class="card-t">Quiet for a while <span class="s">C2 · Do Not Disturb</span></div>
+            <div class="row" style="justify-content:space-between">
+              <span>Quiet on a daily schedule</span>
+              <label class="toggle"><input type="checkbox" id="dndSched"><span class="track"></span></label>
+            </div>
+            <div class="row" style="margin-top:12px">
+              <input type="time" id="dndStart" value="23:00" style="flex:1">
+              <span class="hint">→</span>
+              <input type="time" id="dndEnd" value="07:00" style="flex:1">
+            </div>
+            <div class="note">The window may cross midnight. During Do Not Disturb, sensor reminders are skipped; desk-edge danger still gets through.</div>
+            <div class="dash"></div>
+            <div class="row">
+              <button class="btn" id="dndSnooze">😴 Quiet for 1 hour</button>
+              <button class="btn red" id="dndCancel" style="display:none">Wake up now</button>
+            </div>
+            <div class="note" id="dndStatus">Do Not Disturb is off right now</div>
+          </div>
+        </div>
+
+        <div class="grid g2">
+          <div class="card">
+            <div class="card-t">Who it is <span class="s">C3 · Name &amp; persona</span></div>
+            <div class="field" style="margin-bottom:14px">
+              <label>Name (≤20 characters, saved on blur)</label>
+              <input type="text" id="petNameInput" maxlength="20" placeholder="Pip">
+            </div>
+            <div class="persona-grid" id="personaGrid"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-t">Its voice <span class="s">B8 · Timbre &amp; rate</span></div>
+            <div class="grid g2" style="gap:12px">
+              <div class="field">
+                <label>Voice (leave blank for the default)</label>
+                <input type="text" id="ttsVoice" placeholder="zh-CN-XiaoxiaoNeural">
+              </div>
+              <div class="field">
+                <label>Rate</label>
+                <select id="ttsRate">
+                  <option value="-20%">Slow -20%</option>
+                  <option value="-10%">Slightly slow -10%</option>
+                  <option value="" selected>Default</option>
+                  <option value="+10%">Slightly fast +10%</option>
+                  <option value="+20%">Fast +20%</option>
+                </select>
+              </div>
+            </div>
+            <div class="note">Use an edge-tts voice name; the rate format looks like <span class="paper-code">+10%</span>.</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== Demo ===================== -->
+    <section class="page" id="page-demo">
+      <div class="sheet">
+        <div class="grid g2">
+          <div class="card">
+            <div class="card-t">Pretend something happened <span class="s">E1 · Simulated injection</span></div>
+            <div class="grid g2" style="gap:12px">
+              <div class="field">
+                <label>Emotion</label>
+                <select id="simEmotion"></select>
+              </div>
+              <div class="field">
+                <label>Current app (current_app)</label>
+                <input type="text" id="simApp" value="VSCode" placeholder="VSCode">
+              </div>
+            </div>
+            <div class="slider">
+              <div class="lab"><span>Confidence</span><span class="val" id="simConfVal">0.90</span></div>
+              <input type="range" id="simConf" min="0" max="1" step="0.01" value="0.9">
+            </div>
+            <div class="slider">
+              <div class="lab"><span>Continuous use (continuous_minutes)</span><span class="val" id="simContVal">65 min</span></div>
+              <input type="range" id="simCont" min="0" max="180" step="1" value="65">
+            </div>
+            <div class="row">
+              <label class="hint">Today total (today_minutes)</label>
+              <input type="number" id="simToday" value="240" min="0" max="1440" step="10" style="width:96px">
+              <span class="hint">min</span>
+            </div>
+            <div class="dash"></div>
+            <div class="grid g3" style="gap:10px">
+              <div class="row" style="justify-content:space-between">
+                <span style="font-size:12.5px">👤 Face</span>
+                <label class="toggle" style="transform:scale(.82)"><input type="checkbox" id="simFace" checked><span class="track"></span></label>
+              </div>
+              <div class="row" style="justify-content:space-between">
+                <span style="font-size:12.5px">🧗 Edge danger</span>
+                <label class="toggle" style="transform:scale(.82)"><input type="checkbox" id="simEdge"><span class="track"></span></label>
+              </div>
+              <div class="row" style="justify-content:space-between">
+                <span style="font-size:12.5px">🧱 Obstacle</span>
+                <label class="toggle" style="transform:scale(.82)"><input type="checkbox" id="simObs"><span class="track"></span></label>
+              </div>
+            </div>
+            <div class="dash"></div>
+            <button class="btn clay block" id="simRun">⚡ Inject and trigger a decision</button>
+            <div class="row" style="margin-top:12px;gap:8px">
+              <button class="btn sm" data-scene="sad">😢 Sad</button>
+              <button class="btn sm" data-scene="sit">⏰ Sitting 95 min</button>
+              <button class="btn sm" data-scene="edge">⚠️ Edge danger</button>
+              <button class="btn sm" data-scene="happy">😊 Happy</button>
+            </div>
+            <div class="dash"></div>
+            <div id="simResult"><div class="blank">After an injection, the tool it picked gets written here</div></div>
+          </div>
+
+          <div class="card">
+            <div class="card-t">Run the whole show <span class="s">E3 · One-click demo</span>
+              <span class="r" id="demoStatus">Idle</span>
+            </div>
+            <div class="row">
+              <button class="btn clay" id="demoRun">▶ Start demo</button>
+              <button class="btn red" id="demoStop" disabled>■ Abort</button>
+            </div>
+            <div class="progress"><i id="demoBar"></i></div>
+            <div class="steps" id="demoSteps"></div>
+            <div class="note">Each step waits for the previous one to return, then pauses 2 seconds — handy for narrating on a projector.</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-t">How it thinks <span class="s">E2 · LangGraph execution path</span>
+            <span class="r" id="fsmMeta">No decisions yet</span>
+          </div>
+          <div id="fsmChart"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== System ===================== -->
+    <section class="page" id="page-system">
+      <div class="sheet">
+        <div class="grid g2">
+          <div class="card">
+            <div class="card-t">Right now <span class="s">A1 · Sensors &amp; links</span>
+              <span class="r" id="sysTs">--:--:--</span>
+            </div>
+            <div class="kv"><span class="k">🍓 Raspberry Pi</span><span class="v" id="sysPi">--</span></div>
+            <div class="kv"><span class="k">💻 PC capture</span><span class="v" id="sysPc">--</span></div>
+            <div class="kv"><span class="k">🧠 LLM decisions</span><span class="v" id="sysLlm">--</span></div>
+            <div class="kv"><span class="k">🧗 Desk edge</span><span class="v" id="sysEdge">--</span></div>
+            <div class="kv"><span class="k">🧱 Obstacle</span><span class="v" id="sysObs">--</span></div>
+            <div class="kv"><span class="k">📏 Safe distance</span><span class="v" id="sysDist">--</span></div>
+            <div class="dash"></div>
+            <div class="kv"><span class="k">📷 Camera</span><span class="v" id="sysCam">--</span></div>
+            <div class="kv"><span class="k">🔊 Voice</span><span class="v" id="sysVoice">--</span></div>
+            <div class="kv"><span class="k">🦿 Movement</span><span class="v" id="sysMove">--</span></div>
+            <div class="kv"><span class="k">😴 Do Not Disturb</span><span class="v" id="sysDnd">--</span></div>
+          </div>
+
+          <div class="card">
+            <div class="card-t">Take its temperature <span class="s">A6 · One-click health check</span>
+              <button class="btn clay sm spacer" id="healthRun">▶ Run health check</button>
+            </div>
+            <div id="healthBox"><div class="blank"><span class="ic">🩺</span>Tap once to check Pi connectivity / LLM / TTS / environment variables in turn</div></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-t">Mutterings (runtime log) <span class="s">A7</span>
+            <span class="r" id="logMeta">--</span>
+            <button class="btn sm" id="logPause" style="margin-left:10px">⏸ Pause</button>
+            <button class="btn sm" id="logBottom">⤓ To bottom</button>
+          </div>
+          <div class="logbox" id="logBox"><div class="blank">Loading…</div></div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <footer>
+    🔒 All data stays in the local <span class="paper-code">data/</span> directory
+    <span class="sep">·</span> Exports only happen when you click
+    <span class="sep">·</span> Group 15
+  </footer>
+</div>
+
+<div id="toasts"></div>
+
+<!-- Secret-key modal -->
+<div class="modal" id="secretModal">
+  <div class="box">
+    <h3>🔑 We haven't matched passwords yet</h3>
+    <p>Write operations need <span class="paper-code">X-Pet-Secret</span>, whose value matches
+       <span class="paper-code">PET_SECRET</span> in <span class="paper-code">.env</span>; the default is
+       <span class="paper-code">desktop-pet-dev-secret-2026</span>. The key never leaves this machine's browser.</p>
+    <input type="text" id="secretInput" placeholder="desktop-pet-dev-secret-2026" autocomplete="off" spellcheck="false">
+    <div class="acts">
+      <button class="btn" id="secretCancel">Never mind</button>
+      <button class="btn clay" id="secretSave">Remember and retry</button>
+    </div>
+  </div>
+</div>
+
+<!-- Chat history modal (A3) -->
+<div class="modal" id="chatModal">
+  <div class="box wide">
+    <h3>📜 Everything we've said</h3>
+    <p>The full conversation memory from <span class="paper-code">GET /app/chat</span> — the same history voice chat uses.</p>
+    <div class="chat-history" id="chatHistory"><div class="blank">Loading…</div></div>
+    <div class="acts">
+      <button class="btn" id="chatModalExport">⬇ Export CSV</button>
+      <button class="btn red" id="chatModalClear">🗑 Clear</button>
+      <button class="btn clay" id="chatModalClose">Close</button>
+    </div>
+  </div>
+</div>
+
+<script>
+/* ==========================================================================
+   Pip's Diary · pet console front end
+   Structure: Const → Util → Net → Secret → API → Poller → Nav → Diary voice → page modules
+   Contract: docs/console_api.md
+   ========================================================================== */
+(function () {
+  'use strict';
+
+  /* ------------------------------------------------------------------ *
+   *  Constants
+   * ------------------------------------------------------------------ */
+  var TIMEOUT_MS  = 8000;     // default request timeout
+  var TIMEOUT_LLM = 45000;    // endpoints that go through the LLM (simulate / report / voice)
+  var POLL_FAST = 2000, POLL_SLOW = 10000, POLL_LOG = 5000, POLL_IDLE = 10000;
+
+  // DeepFace's 7 emotion classes → label / emoji / value axis / paper palette
+  var EMO = {
+    happy:    { cn: 'Happy',     e: '😊', v:  2, c: '#7fb069' },
+    surprise: { cn: 'Surprised', e: '😲', v:  1, c: '#e0a35f' },
+    neutral:  { cn: 'Neutral',   e: '😐', v:  0, c: '#a89c88' },
+    disgust:  { cn: 'Disgusted', e: '🤢', v: -1, c: '#8f7a9e' },
+    fear:     { cn: 'Scared',    e: '😨', v: -1, c: '#a0522d' },
+    sad:      { cn: 'Sad',       e: '😢', v: -2, c: '#6b8ea4' },
+    angry:    { cn: 'Angry',     e: '😠', v: -2, c: '#d64545' }
+  };
+  var EMO_ORDER = ['happy', 'surprise', 'neutral', 'disgust', 'fear', 'sad', 'angry'];
+
+  // tools.py's 12 play_voice keys → labels (the first 4 show by default in the right rail)
+  var PRESETS = [
+    ['welcome', 'Welcome back'], ['drink_water', 'Drink water'], ['eye_care', 'Rest your eyes'], ['encourage', 'Cheer up'],
+    ['sit_30', 'Sitting 30'], ['sit_60', 'Sitting 60'], ['sit_90', 'Sitting 90'],
+    ['comfort_sad', 'Comfort sadness'], ['comfort_stress', 'Ease stress'], ['tired', 'Tired care'],
+    ['late_night', 'Late night'], ['happy_hi', 'Happy hello']
+  ];
+
+  // B4's six expressions (via the expression action on /app/control)
+  var EXPRESSIONS = [
+    ['happy', 'Happy', '😊'], ['sad', 'Sad', '😢'], ['angry', 'Angry', '😠'],
+    ['neutral', 'Neutral', '😐'], ['tired', 'Tired', '😪'], ['warning', 'Warning', '⚠️']
+  ];
+
+  // C3 personas (labels come from personas in GET /app/settings; these are fallbacks + icons)
+  var PERSONA_META = {
+    gentle: { icon: '🌸', label: 'Gentle Companion', desc: 'Soft-spoken, like a friend who worries about you' },
+    coach:  { icon: '💪', label: 'Strict Coach', desc: 'Blunt and decisive, nudges you like an order' },
+    buddy:  { icon: '😏', label: 'Sassy Buddy', desc: 'Hides the caring inside jokes and teasing' }
+  };
+
+  var SOURCE_CN = { sensor: 'Sensor', chat: 'Chat', simulate: 'Simulated', manual: 'Manual' };
+  var TOOL_CN = {
+    play_voice: 'Play a voice clip', robot_speak: 'Speak up', set_expression: 'Change expression',
+    move_forward: 'Move forward', move_backward: 'Move backward', turn_left: 'Turn left', turn_right: 'Turn right',
+    stop_robot: 'Stop', emergency_stop: 'Emergency Stop', warn_user: 'Send a reminder',
+    comfort_user: 'Comfort my human', noop: 'Do nothing'
+  };
+  var EXP_CN = { happy: 'happy', sad: 'sad', angry: 'angry', neutral: 'neutral', tired: 'tired', warning: 'warning' };
+  var LEVEL_CN = { gentle: 'gentle', firm: 'firm', urgent: 'urgent' };
+  var WEEK_CN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+  // Warm paper palette (used by the app bar chart / timeline band)
+  var APP_COLORS = ['#e07a5f', '#7fb069', '#c9a227', '#6b8ea4', '#a0522d', '#b07aa1', '#5f9ea0', '#d99a6c'];
+
+  /* ------------------------------------------------------------------ *
+   *  Util — DOM / formatting / toast
+   * ------------------------------------------------------------------ */
+  var U = {
+    $: function (id) { return document.getElementById(id); },
+    qs: function (sel, root) { return (root || document).querySelector(sel); },
+    qsa: function (sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); },
+
+    /** HTML escaping — every piece of text from the API goes through this */
+    esc: function (s) {
+      if (s === null || s === undefined) return '';
+      return String(s)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    },
+
+    clock: function (ts) {
+      if (!ts) return '--:--:--';
+      var d = new Date(ts * 1000);
+      return U.pad(d.getHours()) + ':' + U.pad(d.getMinutes()) + ':' + U.pad(d.getSeconds());
+    },
+    hhmm: function (ts) {
+      if (!ts) return '--:--';
+      var d = new Date(ts * 1000);
+      return U.pad(d.getHours()) + ':' + U.pad(d.getMinutes());
+    },
+    pad: function (n) { return (n < 10 ? '0' : '') + n; },
+
+    /** seconds → "X min" / "X h Y min" */
+    dur: function (sec) {
+      sec = Math.max(0, Math.round(Number(sec) || 0));
+      if (sec < 60) return sec + 's';
+      if (sec < 3600) {
+        var m = Math.floor(sec / 60), s = sec % 60;
+        return m + ' min' + (s ? ' ' + s + 's' : '');
+      }
+      var h = Math.floor(sec / 3600), mm = Math.round((sec % 3600) / 60);
+      return h + ' h' + (mm ? ' ' + mm + ' min' : '');
+    },
+
+    age: function (sec) {
+      if (sec === null || sec === undefined) return '--';
+      var n = Number(sec);
+      if (!isFinite(n)) return '--';
+      if (n < 60) return n.toFixed(1) + 's';
+      if (n < 3600) return Math.round(n / 60) + 'm';
+      return (n / 3600).toFixed(1) + 'h';
+    },
+
+    thousand: function (n) {
+      var v = Math.round(Number(n) || 0);
+      return String(v).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    },
+
+    emo: function (key) { return EMO[key] || { cn: key || 'Unknown', e: '❓', v: 0, c: '#a89c88' }; },
+
+    /**
+     * App colours. First look in the table assigned by duration ranking (so the
+     * top few never clash, and the bar chart and the timeline band share one
+     * set); fall back to a string hash when there is no match.
+     */
+    _appMap: {},
+    assignAppColors: function (names) {
+      var map = {};
+      (names || []).forEach(function (n, i) { map[n] = APP_COLORS[i % APP_COLORS.length]; });
+      U._appMap = map;
+    },
+    appColor: function (name) {
+      var s = String(name || 'unknown');
+      if (U._appMap[s]) return U._appMap[s];
+      var h = 0;
+      for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+      return APP_COLORS[h % APP_COLORS.length];
+    },
+
+    toast: function (msg, kind, ms) {
+      var wrap = U.$('toasts');
+      if (!wrap) return;
+      var el = document.createElement('div');
+      el.className = 'toast' + (kind ? ' ' + kind : '');
+      var icon = kind === 'err' ? '⛔' : (kind === 'ok' ? '✅' : '📎');
+      el.innerHTML = '<span>' + icon + '</span><span>' + U.esc(msg) + '</span>';
+      wrap.appendChild(el);
+      setTimeout(function () {
+        el.classList.add('out');
+        setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 320);
+      }, ms || (kind === 'err' ? 4600 : 2800));
+    },
+
+    fill: function (id, html) { var n = U.$(id); if (n) n.innerHTML = html; },
+    text: function (id, s) { var n = U.$(id); if (n) n.textContent = s; },
+    show: function (id, on) { var n = U.$(id); if (n) n.style.display = on ? '' : 'none'; },
+
+    svg: function (viewBox, inner, style) {
+      return '<svg class="chart" viewBox="' + viewBox + '" ' +
+             (style ? 'style="' + style + '" ' : '') +
+             'xmlns="http://www.w3.org/2000/svg" role="img">' + inner + '</svg>';
+    },
+
+    blank: function (icon, text) {
+      return '<div class="blank"><span class="ic">' + icon + '</span>' + text + '</div>';
+    },
+
+    /** conic-gradient ring progress (0–1) */
+    ring: function (el, pct, color) {
+      if (!el) return;
+      var p = Math.max(0, Math.min(1, Number(pct) || 0)) * 100;
+      el.style.background = 'conic-gradient(' + (color || '#e07a5f') + ' 0 ' + p.toFixed(1) + '%,' +
+                            '#e4dbc8 ' + p.toFixed(1) + '% 100%)';
+    }
+  };
+
+  /* ------------------------------------------------------------------ *
+   *  Net — online/offline (decided by consecutive GET failures)
+   * ------------------------------------------------------------------ */
+  var Net = {
+    fails: 0,
+    ok: function () { if (this.fails) { this.fails = 0; document.body.classList.remove('offline'); } },
+    fail: function () { this.fails++; if (this.fails >= 2) document.body.classList.add('offline'); }
+  };
+
+  /* ------------------------------------------------------------------ *
+   *  Secret — X-Pet-Secret storage and the paper-style modal
+   * ------------------------------------------------------------------ */
+  var Secret = {
+    KEY: 'pet_secret',
+    _resolve: null,
+
+    get: function () { try { return localStorage.getItem(this.KEY) || ''; } catch (e) { return ''; } },
+    set: function (v) { try { localStorage.setItem(this.KEY, v); } catch (e) { /* ignored in private mode */ } this.render(); },
+
+    render: function () {
+      var has = !!this.get();
+      var chip = U.$('chipSecret');
+      if (chip) {
+        chip.className = 'chip tiny tap' + (has ? ' ok' : ' mute');
+        chip.title = has ? 'Write operations carry the key (click to change)'
+                         : 'No key set yet, so write operations will be rejected (click to set one)';
+      }
+      U.text('secretText', has ? 'Paired' : 'Not paired');
+    },
+
+    ask: function () {
+      var self = this;
+      var modal = U.$('secretModal'), input = U.$('secretInput');
+      modal.classList.add('show');
+      input.value = self.get();
+      setTimeout(function () { input.focus(); input.select(); }, 40);
+      return new Promise(function (resolve) {
+        if (self._resolve) self._resolve(false);   // a later call supersedes the previous waiter
+        self._resolve = resolve;
+      });
+    },
+    close: function (saved) {
+      U.$('secretModal').classList.remove('show');
+      var r = this._resolve; this._resolve = null;
+      if (r) r(!!saved);
+    },
+
+    init: function () {
+      var self = this;
+      U.$('chipSecret').addEventListener('click', function () { self.ask(); });
+      U.$('secretCancel').addEventListener('click', function () { self.close(false); });
+      U.$('secretSave').addEventListener('click', function () {
+        var v = U.$('secretInput').value.trim();
+        if (!v) { U.toast('The password cannot be empty', 'err'); return; }
+        self.set(v);
+        self.close(true);
+        U.toast('Password remembered — it only lives on this machine', 'ok');
+      });
+      U.$('secretInput').addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter') U.$('secretSave').click();
+      });
+      U.$('secretModal').addEventListener('mousedown', function (ev) {
+        if (ev.target === U.$('secretModal')) self.close(false);
+      });
+      this.render();
+    }
+  };
+
+  /* ------------------------------------------------------------------ *
+   *  API — one fetch wrapper (timeout / JSON / 401 retry / toast)
+   * ------------------------------------------------------------------ */
+  var API = {
+    _raw: function (method, path, body, timeout) {
+      var ctrl = new AbortController();
+      var timer = setTimeout(function () { ctrl.abort(); }, timeout || TIMEOUT_MS);
+      var opt = { method: method, signal: ctrl.signal, cache: 'no-store' };
+      if (method === 'POST') {
+        opt.headers = { 'Content-Type': 'application/json', 'X-Pet-Secret': Secret.get() };
+        opt.body = JSON.stringify(body || {});
+      }
+      return fetch(path, opt).then(function (res) {
+        return res.text().then(function (txt) {
+          var data = null;
+          if (txt) { try { data = JSON.parse(txt); } catch (e) { data = { raw: txt }; } }
+          if (!res.ok) {
+            var msg = (data && (data.detail || data.msg || data.message || data.error)) || ('HTTP ' + res.status);
+            if (typeof msg !== 'string') msg = JSON.stringify(msg);
+            var err = new Error(msg);
+            err.status = res.status; err.data = data;
+            throw err;
+          }
+          return data === null ? {} : data;
+        });
+      }, function (e) {
+        var err = new Error(e && e.name === 'AbortError' ? 'Request timed out' : 'Network unreachable');
+        err.network = true;
+        throw err;
+      }).then(function (v) {
+        clearTimeout(timer); return v;
+      }, function (e) {
+        clearTimeout(timer); throw e;
+      });
+    },
+
+    /** GET: no key needed; failures count toward the offline check */
+    get: function (path, opts) {
+      opts = opts || {};
+      return API._raw('GET', path, null, opts.timeout).then(function (data) {
+        Net.ok(); return data;
+      }, function (err) {
+        if (err.network) Net.fail();
+        if (!opts.silent) U.toast(short(path) + ': ' + err.message, 'err');
+        throw err;
+      });
+    },
+
+    /** POST: sends X-Pet-Secret automatically; on 401 it opens the key modal and retries once */
+    post: function (path, body, opts) {
+      opts = opts || {};
+      var t = opts.timeout;
+      return API._raw('POST', path, body, t).then(function (data) {
+        Net.ok(); return data;
+      }, function (err) {
+        if (err.status === 401) {
+          return Secret.ask().then(function (saved) {
+            if (!saved) { var e2 = new Error('Cancelled: no password given'); e2.cancelled = true; throw e2; }
+            return API._raw('POST', path, body, t).then(function (d) { Net.ok(); return d; });
+          });
+        }
+        throw err;
+      }).catch(function (err) {
+        if (err.network) Net.fail();
+        if (!opts.silent && !err.cancelled) U.toast(short(path) + ': ' + err.message, 'err');
+        throw err;
+      });
+    }
+  };
+
+  function short(path) { return String(path).replace(/^\/app\//, '').replace(/\?.*$/, '') || path; }
+
+  /* ------------------------------------------------------------------ *
+   *  Poller — only polls the endpoints the current page needs; pauses when the page is hidden
+   * ------------------------------------------------------------------ */
+  var Poller = {
+    jobs: [], active: null, timer: null,
+
+    add: function (name, everyFor, fn) {
+      this.jobs.push({ name: name, everyFor: everyFor, fn: fn, last: 0, busy: false });
+    },
+
+    tick: function () {
+      if (document.hidden || !this.active) return;
+      var now = Date.now(), page = this.active;
+      this.jobs.forEach(function (j) {
+        var every = j.everyFor(page);
+        if (every === null || every === undefined) return;
+        if (j.busy || now - j.last < every) return;
+        j.last = now; j.busy = true;
+        Promise.resolve()
+          .then(j.fn)
+          .catch(function () { /* errors are already toasted at the API layer */ })
+          .then(function () { j.busy = false; });
+      });
+    },
+
+    setPage: function (page) {
+      this.active = page;
+      this.jobs.forEach(function (j) { j.last = 0; });
+      this.tick();
+    },
+
+    start: function () {
+      var self = this;
+      if (this.timer) return;
+      this.timer = setInterval(function () { self.tick(); }, 500);
+      document.addEventListener('visibilitychange', function () {
+        if (!document.hidden) self.setPage(self.active);   // catch up right away on returning to the foreground
+      });
+    }
+  };
+
+  /* ------------------------------------------------------------------ *
+   *  Shared state
+   * ------------------------------------------------------------------ */
+  var Store = {
+    state: null,        // GET /app/state
+    settings: null,     // the settings object
+    personas: null,     // {key:{label}}
+    decisions: [],      // most recent decisions
+    metricsTotal: 0
+  };
+
+  /* ------------------------------------------------------------------ *
+   *  Nav — six pages (diary + five sub-pages)
+   * ------------------------------------------------------------------ */
+  var PAGES = [
+    { id: 'data',     icon: '📊', label: 'Data' },
+    { id: 'remote',   icon: '🎛', label: 'Remote' },
+    { id: 'settings', icon: '⚙', label: 'Settings' },
+    { id: 'demo',     icon: '🎬', label: 'Demo' },
+    { id: 'system',   icon: '🩺', label: 'System' }
+  ];
+
+  var Nav = {
+    current: null,
+    mods: {},           // id → {init, enter}
+
+    render: function () {
+      var self = this;
+      var diary = U.$('navDiary'), sub = U.$('navSub');
+      if (diary) {
+        diary.innerHTML = PAGES.map(function (p) {
+          return '<button data-go="' + p.id + '">' + p.icon + ' ' + p.label + '</button>';
+        }).join('');
+      }
+      if (sub) {
+        sub.innerHTML = '<button class="back" data-go="diary">← Diary</button>' +
+          PAGES.map(function (p) {
+            return '<button data-go="' + p.id + '"' +
+              (self.current === p.id ? ' class="on"' : '') + '>' + p.icon + ' ' + p.label + '</button>';
+          }).join('');
+      }
+      U.qsa('[data-go]').forEach(function (b) {
+        b.addEventListener('click', function () { self.go(b.getAttribute('data-go')); });
+      });
+    },
+
+    go: function (name) {
+      if (name !== 'diary' && !this.mods[name]) name = 'diary';
+      this.current = name;
+      U.qsa('.page').forEach(function (p) {
+        p.classList.toggle('active', p.id === 'page-' + name);
+      });
+      U.show('navSub', name !== 'diary');
+      this.render();
+      try { history.replaceState(null, '', '#' + name); } catch (e) { /* ignored on file:// */ }
+      var m = this.mods[name];
+      if (m && m.enter) { try { m.enter(); } catch (e) { /* noop */ } }
+      Poller.setPage(name);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+
+    init: function () {
+      var self = this;
+      this.render();
+      Object.keys(this.mods).forEach(function (k) {
+        var m = self.mods[k];
+        if (m.init) { try { m.init(); } catch (e) { console.error('[init ' + k + ']', e); } }
+      });
+    }
+  };
+
+  /* ================================================================== *
+   *  Diary voice — the soul of this design
+   *  A decision record → a first-person sentence + a monospace technical footnote
+   * ================================================================== */
+  var Diary = {
+
+    /** Dig the consecutive-sitting minutes out of a trigger like "… sit=65min" */
+    sitMin: function (d) {
+      var m = /sit=(\d+)min/.exec(String(d.trigger || ''));
+      if (m) return Number(m[1]);
+      var key = (d.args && d.args.message) || '';
+      var k = /sit_(\d+)/.exec(key);
+      return k ? Number(k[1]) : null;
+    },
+
+    /** Dig the user's own words out of a trigger/note like `User said: "X"` */
+    userSaid: function (d) {
+      var src = String(d.trigger || d.note || '');
+      var m = /User said:\s*"([\s\S]*?)"\s*$/.exec(src);
+      return m ? m[1] : '';
+    },
+
+    /** play_voice's 12 keys → first-person sentences */
+    voiceLine: function (d, out) {
+      var key = String((d.args && d.args.message) || '');
+      var q = '“' + U.esc(out) + '”';
+      if (/^sit_/.test(key)) {
+        var n = Diary.sitMin(d);
+        return 'My human has been sitting for <b>' + (n === null ? 'ages' : n + ' minutes') +
+               '</b> straight, so I spoke up: ' + q;
+      }
+      switch (key) {
+        case 'welcome':        return 'They\'re back! I said hello: ' + q;
+        case 'drink_water':    return 'Reminded them to drink some water: ' + q;
+        case 'comfort_sad':
+        case 'comfort_stress': return 'They seemed a bit off, so I comforted them softly: ' + q;
+        case 'tired':          return 'They looked worn out, so I said quietly: ' + q;
+        case 'eye_care':       return 'That\'s a long stare at the screen — their eyes are about to file a complaint, so I spoke up: ' + q;
+        case 'late_night':     return 'It\'s so late already, so I nudged them toward bed: ' + q;
+        case 'encourage':      return 'They looked a little stuck, so I cheered them on: ' + q;
+        case 'happy_hi':       return 'They\'re in a good mood today, and it rubbed off on me: ' + q;
+        default:               return 'I played a voice clip: ' + q;
+      }
+    },
+
+    /** tool → sentence (chat/manual/suppressed are special-cased elsewhere) */
+    toolLine: function (d, out) {
+      var tool = String(d.tool || 'noop');
+      var a = d.args || {};
+      var q = '“' + U.esc(out) + '”';
+      switch (tool) {
+        case 'play_voice':     return Diary.voiceLine(d, out);
+        case 'robot_speak':    return 'I said: ' + q;
+        case 'comfort_user':   return 'I gave them a little comfort.';
+        case 'warn_user':      return 'Screen time has run long, so I raised a <b>' +
+                                      U.esc(LEVEL_CN[a.level] || a.level || '') + '</b> reminder.';
+        case 'set_expression': return 'I put on my ' + U.esc(EXP_CN[a.type] || a.type || '') + ' face.';
+        case 'move_forward':   return Diary.moveLine('rolled forward across the desk', a);
+        case 'move_backward':  return Diary.moveLine('backed up across the desk', a);
+        case 'turn_left':      return Diary.moveLine('turned left', a);
+        case 'turn_right':     return Diary.moveLine('turned right', a);
+        case 'stop_robot':     return 'I came to a stop.';
+        case 'emergency_stop': return 'Danger! I slammed the brakes on every wheel.';
+        case 'noop':           return 'All is well, so I just kept them quiet company.';
+        default:
+          return 'I did something: <span class="mono">' + U.esc(tool) + '</span>' +
+                 (out ? ', and the result was ' + q : '.');
+      }
+    },
+    moveLine: function (cn, a) {
+      var dsec = a && a.duration !== undefined && a.duration !== null ? Number(a.duration) : null;
+      return 'I ' + cn + ' for ' + (dsec === null ? 'a moment' : '<b>' + dsec + 's</b>') + '.';
+    },
+
+    /** The footnote's "key argument" */
+    keyArg: function (d) {
+      var tool = String(d.tool || ''), a = d.args || {};
+      if (tool === 'play_voice') return a.message || '';
+      if (tool === 'set_expression') return a.type || '';
+      if (tool === 'comfort_user') return a.emotion || '';
+      if (tool === 'warn_user') return a.level || '';
+      if (tool === 'robot_speak') return a.tone || '';
+      if (/^(move_|turn_)/.test(tool)) {
+        var p = [];
+        if (a.duration !== undefined) p.push(a.duration + 's');
+        if (a.speed !== undefined) p.push('v' + a.speed);
+        return p.join(' ');
+      }
+      var keys = Object.keys(a);
+      if (!keys.length) return '';
+      try {
+        var s = JSON.stringify(a);
+        return s.length > 42 ? s.slice(0, 41) + '…' : s;
+      } catch (e) { return ''; }
+    },
+
+    /** One decision → diary HTML */
+    entry: function (d) {
+      var source = String(d.source || 'sensor');
+      var out = String(d.speak_text || d.result || '');
+      var cls = '', tag = '', say = '';
+
+      if (d.suppressed) {
+        cls = ' sup';
+        say = 'I wanted to pipe up again, but I\'d only just spoken, so I held it in. (cooling down)';
+      } else if (source === 'chat') {
+        var said = Diary.userSaid(d);
+        var reply = out || '(it stayed quiet)';
+        say = said
+          ? 'They said to me: “' + U.esc(said) + '”. I answered: “' + U.esc(reply) + '”'
+          : 'We had a little chat, and I answered: “' + U.esc(reply) + '”';
+        cls = ' warm';
+      } else if (source === 'manual') {
+        say = 'My human took the controls in the console: <b>' + U.esc(TOOL_CN[d.tool] || d.tool || 'unknown action') + '</b>.';
+        if (d.tool === 'emergency_stop') { cls = ' danger'; say = 'My human slapped the emergency stop — I slammed the brakes on every wheel.'; }
+      } else {
+        say = Diary.toolLine(d, out);
+        if (d.tool === 'emergency_stop') cls = ' danger';
+        else if (d.tool === 'noop') cls = ' quiet';
+        else if (d.tool === 'comfort_user' ||
+                 (d.tool === 'play_voice' && /^comfort_/.test(String((d.args || {}).message || '')))) cls = ' warm';
+      }
+
+      if (source === 'simulate') tag = '<span class="tag">simulated</span>';
+      else if (source === 'chat') tag = '<span class="tag chat">chat</span>';
+      else if (source === 'manual') tag = '<span class="tag manual">manual</span>';
+
+      // the technical footnote always stays
+      var ka = Diary.keyArg(d);
+      var foot = U.esc(source) + ' · ' + U.esc(d.tool || 'noop') + '(' + U.esc(ka) + ')' +
+        (d.latency_ms !== null && d.latency_ms !== undefined ? ' · ' + U.thousand(d.latency_ms) + 'ms' : '') +
+        (d.id !== undefined ? ' · #' + U.esc(d.id) : '');
+      if (d.suppressed && d.suppress_reason) foot += ' · ' + U.esc(d.suppress_reason);
+      if (d.trigger && source !== 'chat' && source !== 'manual') foot += '\n' + U.esc(d.trigger);
+
+      return '<div class="entry' + cls + '">' +
+        '<span class="when">' + U.hhmm(d.ts) + '</span>' +
+        '<div class="bubble">' +
+          '<div class="say">' + say + tag + '</div>' +
+          '<div class="foot">' + foot + '</div>' +
+        '</div></div>';
+    },
+
+    /** Header date line + quote */
+    header: function (st) {
+      var now = new Date();
+      var dateStr = (now.getMonth() + 1) + '/' + now.getDate() + ' · ' + WEEK_CN[now.getDay()];
+      var f = st && st.fusion;
+      var emo = f && f.emotion;
+      var usage = f && f.usage;
+      var robot = f && f.robot;
+
+      if (emo) {
+        var m = U.emo(emo.emotion);
+        var conf = Math.round((Number(emo.confidence) || 0) * 100);
+        U.text('headMeta', dateStr + ' · mood: ' + m.cn + ' ' + conf + '%');
+      } else {
+        U.text('headMeta', dateStr + ' · haven\'t seen them yet');
+      }
+
+      var quote;
+      if (!f) {
+        quote = 'No word from the Pi yet… you could inject a state from the Demo page.';
+      } else if (robot && robot.edge_danger) {
+        quote = 'Careful — I\'m a little close to the edge of the desk, so I\'ll sit very still for now.';
+      } else if (st && st.dnd_active) {
+        quote = 'They want some quiet, so I\'m keeping my mouth shut and just staying nearby.';
+      } else {
+        var th = (st.settings && st.settings.sit_thresholds_min) || { urgent: 90 };
+        var contMin = usage ? Math.round((Number(usage.continuous_time) || 0) / 60) : 0;
+        var badMood = emo && ['sad', 'angry', 'fear'].indexOf(emo.emotion) >= 0;
+        var app = usage && usage.current_app && usage.current_app !== 'unknown' ? usage.current_app : '';
+        if (contMin >= (th.urgent || 90)) {
+          quote = 'They\'ve been sitting for ' + contMin + ' minutes straight; I\'m working out the right moment to speak up.';
+        } else if (badMood) {
+          quote = 'They don\'t look very happy today, so I\'d like to stay close a little longer.';
+        } else if (app) {
+          quote = 'My human is in ' + app + ', and I\'m patrolling the desk. All is well.';
+        } else {
+          quote = 'It\'s quiet today. I\'m curled up at the corner of the desk, waiting for them to look up at me.';
+        }
+      }
+      U.text('headQuote', '“' + quote + '”');
+    }
+  };
+
+  /* ------------------------------------------------------------------ *
+   *  Header rendering (pet face / name / three pills / DND / PC / secret)
+   * ------------------------------------------------------------------ */
+  function chip(id, cls, text, title) {
+    var n = U.$(id);
+    if (!n) return;
+    n.className = 'chip' + (cls ? ' ' + cls : '');
+    n.textContent = text;
+    if (title) n.title = title;
+  }
+
+  function renderHead(st) {
+    var s = (st && st.settings) || Store.settings || {};
+    var persona = s.persona || {};
+    var name = persona.pet_name || 'Pip';
+    U.text('petTitle', name + '\'s Diary');
+    U.text('feedPetName', name);
+    U.text('speakPetName', name);
+    var chatBox = U.$('chatText');
+    if (chatBox) chatBox.placeholder = 'Say something to ' + name + '… (shares memory with voice chat)';
+    document.title = name + '\'s Diary · Pet Console';
+
+    Diary.header(st);
+    if (!st) return;
+
+    // Pi
+    var face = U.$('petFace');
+    if (st.pi_online) {
+      chip('chipPi', 'ok', 'Pi ● awake', 'Online · last data ' + U.age(st.pi_age_s) + ' ago');
+      if (face) face.classList.remove('asleep');
+    } else if (st.pi_age_s === null || st.pi_age_s === undefined) {
+      chip('chipPi', 'mute', 'Pi ● no word yet', 'No /pi/upload received yet');
+      if (face) face.classList.add('asleep');
+    } else {
+      chip('chipPi', 'bad', 'Pi ● asleep', 'Offline · last data ' + U.age(st.pi_age_s) + ' ago');
+      if (face) face.classList.add('asleep');
+    }
+
+    // Brain (LLM)
+    var llm = st.llm || {};
+    var lastOk = llm.last_ok_ts ? (Date.now() / 1000 - llm.last_ok_ts) : null;
+    if (llm.ok) {
+      chip('chipLlm', 'ok', 'Brain ● clear',
+        'Last call succeeded' + (lastOk !== null ? ' · ' + U.age(lastOk) + ' ago' : ''));
+    } else if (llm.last_error) {
+      chip('chipLlm', 'bad', 'Brain ● foggy', 'Last call failed · ' + llm.last_error);
+    } else {
+      chip('chipLlm', 'mute', 'Brain ● hasn\'t spoken', 'The LLM has not been called yet');
+    }
+
+    // Desk edge
+    var robot = (st.fusion && st.fusion.robot) || null;
+    if (!robot) chip('chipEdge', 'mute', 'Edge · unknown', 'No infrared data received yet');
+    else if (robot.edge_danger) chip('chipEdge', 'bad', 'Edge ⚠ danger', 'Desk edge detected; the emergency path always passes');
+    else chip('chipEdge', 'ok', 'Edge ✓ safe', 'Infrared sees no desk edge');
+
+    // PC capture
+    var pcChip = U.$('chipPc');
+    if (pcChip) {
+      pcChip.className = 'chip tiny ' + (st.pc_online ? 'ok' : (st.pc_age_s === null || st.pc_age_s === undefined ? 'mute' : 'bad'));
+      pcChip.textContent = '💻 PC capture ' + (st.pc_online ? U.age(st.pc_age_s) : (st.pc_age_s === null || st.pc_age_s === undefined ? '--' : 'offline'));
+      pcChip.title = 'Online if POST /pc/upload was < 30s ago';
+    }
+
+    // Do Not Disturb
+    var dnd = U.$('chipDnd');
+    if (dnd) {
+      dnd.classList.toggle('show', !!st.dnd_active);
+      var until = (s.dnd && s.dnd.until_ts) || 0;
+      var left = until - Date.now() / 1000;
+      U.text('dndLeft', (st.dnd_active && left > 0) ? ' · ' + U.dur(left) + ' left' : '');
+    }
+  }
+
+  /* ================================================================== *
+   *  Page 0 — Diary (A2 decision stream + B6 chat + B1 switches + B5 speech + sitting card)
+   * ================================================================== */
+  Nav.mods.diary = (function () {
+    var sending = false, morePresets = false;
+
+    /* ---------- Status card (sitting ring + emotion footnote) ---------- */
+    function paintState(st) {
+      var f = st.fusion;
+      var th = (st.settings && st.settings.sit_thresholds_min) || { gentle: 30, firm: 60, urgent: 90 };
+      U.text('sitTh', 'Nudges at: ' + th.gentle + ' / ' + th.firm + ' / ' + th.urgent + ' min');
+
+      var usage = f && f.usage;
+      if (usage) {
+        var contMin = Math.round((Number(usage.continuous_time) || 0) / 60);
+        var app = usage.current_app || 'unknown';
+        var todayMin = Math.round((Number(usage.today_total) || 0) / 60);
+        U.text('sitMin', todayMin);
+        U.text('sitApp', 'Current app: ' + app + ' · ' + contMin + ' min straight');
+        U.text('sitLead', todayMin + ' minutes together today');
+        // Keep reminder progress based on uninterrupted use, while the centre
+        // number and headline show the requested all-day total.
+        var pct = contMin / Math.max(1, th.urgent || 90);
+        U.ring(U.$('sitRing'), pct,
+          contMin >= (th.urgent || 90) ? '#d64545' : (contMin >= (th.firm || 60) ? '#a0522d' : '#e07a5f'));
+      } else {
+        U.text('sitMin', '--');
+        U.text('sitApp', 'Current app: -- · -- min straight');
+        U.text('sitLead', '-- minutes together today');
+        U.ring(U.$('sitRing'), 0);
+      }
+
+      var emo = f && f.emotion;
+      if (emo) {
+        var m = U.emo(emo.emotion);
+        var conf = Math.round((Number(emo.confidence) || 0) * 100);
+        U.fill('sitMood', m.e + ' ' + U.esc(m.cn) + ' ' + conf + '% · ' +
+          (emo.face_detected ? 'I can see their face' : '<span style="opacity:.7">no one in sight</span>'));
+      } else {
+        U.fill('sitMood', '😶 Haven\'t seen their face yet');
+      }
+      U.text('sitTs', U.clock(st.ts));
+    }
+
+    /* ---------- Diary stream ---------- */
+    function paintFeed(list) {
+      var box = U.$('diaryFeed');
+      if (!box) return;
+      var pending = U.$('feedPending');
+      var pendingHtml = pending ? pending.outerHTML : '';
+      U.text('feedMeta', (list && list.length ? list.length + ' entries · ring buffer 50' : '0 entries'));
+      if (!list || !list.length) {
+        box.innerHTML = pendingHtml ||
+          U.blank('🫧', 'Nothing written down yet — inject a state from the <b>Demo</b> page, or just say something to it');
+        return;
+      }
+      box.innerHTML = pendingHtml + list.map(Diary.entry).join('');
+    }
+
+    function refresh() {
+      return API.get('/app/decisions?limit=50', { silent: true }).then(function (d) {
+        var list = (d && d.decisions) || [];
+        Store.decisions = list;
+        paintFeed(list);
+        if (Nav.current === 'demo') Nav.mods.demo.paintLatest(list);
+        return list;
+      });
+    }
+
+    /* ---------- B6 talking ---------- */
+    function setSending(on, text) {
+      sending = on;
+      U.$('chatText').disabled = on;
+      U.$('chatSend').disabled = on;
+      U.$('chatSend').innerHTML = on ? '<span class="spin">⏳</span> Telling it' : 'Tell it';
+      var box = U.$('diaryFeed');
+      if (!box) return;
+      var old = U.$('feedPending');
+      if (old && old.parentNode) old.parentNode.removeChild(old);
+      if (on) {
+        var ph = U.qs('.blank', box);
+        if (ph && ph.parentNode === box) box.removeChild(ph);
+        box.insertAdjacentHTML('afterbegin',
+          '<div class="entry pending" id="feedPending">' +
+            '<span class="when">' + U.hhmm(Date.now() / 1000) + '</span>' +
+            '<div class="bubble"><div class="say">They said to me: “' + U.esc(text || '') + '”. ' +
+              'Pip is thinking<span class="dots"><i></i><i></i><i></i></span></div>' +
+            '<div class="foot">chat · /voice …</div></div></div>');
+      }
+    }
+
+    function send() {
+      if (sending) return;
+      var input = U.$('chatText');
+      var text = input.value.trim();
+      if (!text) return;
+      input.value = '';
+      setSending(true, text);
+      API.post('/voice', { text: text }, { timeout: TIMEOUT_LLM })
+        .then(function (res) {
+          setSending(false);
+          var action = res.action || {};
+          var say = res.speak_text || action.result || '';
+          if (say) U.toast('It answered: ' + say, 'ok', 4200);
+          return refresh();      // the chat record shows up in the diary stream
+        }, function (err) {
+          setSending(false);
+          if (!err.cancelled) U.toast('It didn\'t catch that: ' + err.message, 'err');
+          refresh();
+        });
+    }
+
+    /* ---------- B5 speaking on its behalf ---------- */
+    function say(body, okMsg) {
+      return API.post('/app/say', body, { timeout: 15000, silent: true }).then(function () {
+        U.toast(okMsg || 'It has spoken', 'ok');
+      }, function (err) {
+        if (err.cancelled) throw err;
+        if (err.status === 403) U.toast('“You may hear me speak” is switched off (Our promises, right rail)', 'err');
+        else if (err.status === 502) U.toast('The Pi did not answer /speak: ' + err.message, 'err');
+        else U.toast('It couldn\'t get the words out: ' + err.message, 'err');
+        throw err;
+      });
+    }
+
+    function paintPresets() {
+      var box = U.$('presetChips');
+      if (!box) return;
+      var list = morePresets ? PRESETS : PRESETS.slice(0, 4);
+      box.innerHTML = list.map(function (p) {
+        return '<button data-preset="' + p[0] + '" title="play_voice(' + p[0] + ')">' + p[1] + '</button>';
+      }).join('') +
+        (morePresets
+          ? '<button class="more" data-more="0">Show less</button>'
+          : '<button class="more" data-more="1">+ ' + (PRESETS.length - 4) + ' more</button>');
+
+      U.qsa('[data-preset]', box).forEach(function (b) {
+        b.addEventListener('click', function () {
+          say({ preset: b.getAttribute('data-preset') }, 'Played the preset: ' + b.textContent).catch(function () {});
+        });
+      });
+      U.qsa('[data-more]', box).forEach(function (b) {
+        b.addEventListener('click', function () {
+          morePresets = b.getAttribute('data-more') === '1';
+          paintPresets();
+        });
+      });
+    }
+
+    /* ---------- A3 chat history modal ---------- */
+    function openChatModal() {
+      U.$('chatModal').classList.add('show');
+      U.fill('chatHistory', '<div class="blank"><span class="ic spin">⏳</span>Leafing through my memory…</div>');
+      API.get('/app/chat', { silent: true }).then(function (data) {
+        var hist = (data && data.history) || [];
+        if (!hist.length) { U.fill('chatHistory', U.blank('💬', 'Nothing said yet — head to the diary page and say hello')); return; }
+        U.fill('chatHistory', hist.map(function (m) {
+          var role = String(m.role || m.type || '').toLowerCase();
+          var isUser = role === 'user' || role === 'human';
+          var content = m.content;
+          if (content && typeof content !== 'string') {
+            try { content = JSON.stringify(content); } catch (e) { content = String(content); }
+          }
+          return '<div class="msg ' + (isUser ? 'me' : 'it') + '">' +
+            '<div class="av">' + (isUser ? '🧑' : '🐾') + '</div>' +
+            '<div class="txt">' + U.esc(content || '') + '</div></div>';
+        }).join(''));
+      }, function (err) {
+        U.fill('chatHistory', U.blank('⛔', 'Cannot read the chat log: ' + U.esc(err.message)));
+      });
+    }
+
+    function clearChat() {
+      if (!confirm('Clear the whole chat history? The local history file is deleted too, and it cannot be undone.')) return;
+      API.post('/app/chat/clear', {}).then(function () {
+        U.toast('Chat history cleared', 'ok');
+        U.fill('chatHistory', U.blank('💬', 'Chat history cleared'));
+      }, function () {});
+    }
+
+    return {
+      init: function () {
+        // chat
+        U.$('chatSend').addEventListener('click', send);
+        U.$('chatText').addEventListener('keydown', function (ev) {
+          if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); send(); }
+        });
+
+        // small links on the title row
+        U.$('linkChatLog').addEventListener('click', openChatModal);
+        U.$('linkExportChat').addEventListener('click', function () { location.href = '/app/export/chat'; });
+        U.$('linkExportDec').addEventListener('click', function () { location.href = '/app/export/decisions'; });
+        U.$('linkClearChat').addEventListener('click', clearChat);
+        U.$('chatModalClose').addEventListener('click', function () { U.$('chatModal').classList.remove('show'); });
+        U.$('chatModalExport').addEventListener('click', function () { location.href = '/app/export/chat'; });
+        U.$('chatModalClear').addEventListener('click', clearChat);
+        U.$('chatModal').addEventListener('mousedown', function (ev) {
+          if (ev.target === U.$('chatModal')) U.$('chatModal').classList.remove('show');
+        });
+
+        // B1 the three switches (Our promises)
+        U.qsa('[data-gate]').forEach(function (cb) {
+          cb.addEventListener('change', function () {
+            var key = cb.getAttribute('data-gate');
+            var body = {};
+            body[key] = cb.checked;
+            Nav.mods.settings.patch(body,
+              (cb.checked ? 'OK, I\'ll ' : 'OK, I won\'t ') + ({
+                camera_enabled: 'look at your face', voice_enabled: 'listen to you', move_enabled: 'roam the desk'
+              }[key] || 'do that')).catch(function () { /* failure already rolled back and toasted */ });
+          });
+        });
+
+        // B5
+        paintPresets();
+        U.$('sayBtn').addEventListener('click', function () {
+          var t = U.$('sayText').value.trim();
+          if (!t) { U.toast('Write a line for it to say first', 'err'); return; }
+          say({ text: t, tone: U.$('sayTone').value }, 'It read your line out loud').then(function () {
+            U.$('sayText').value = '';
+          }, function () {});
+        });
+        U.$('sayText').addEventListener('keydown', function (ev) {
+          if (ev.key === 'Enter') { ev.preventDefault(); U.$('sayBtn').click(); }
+        });
+
+        // B2 emergency stop (persistent header)
+        var btn = U.$('estop');
+        btn.addEventListener('click', function () {
+          btn.classList.remove('fired');
+          void btn.offsetWidth;
+          btn.classList.add('fired');
+          U.text('estopHint', 'Sending the emergency stop…');
+          API.post('/app/control', { action: 'emergency_stop' }, { timeout: 12000 })
+            .then(function () {
+              U.toast('🛑 Emergency stop is on its way', 'ok');
+              U.fill('estopHint', '<span style="color:#a83232">🛑 stopped at ' + U.clock(Date.now() / 1000) + '</span>');
+              refresh();
+            }, function (err) {
+              if (!err.cancelled) U.fill('estopHint', '<span style="color:#a83232">Emergency stop failed, check the Pi connection</span>');
+            });
+        });
+      },
+
+      paintState: paintState,
+      paintFeed: paintFeed,
+      refresh: refresh,
+      say: say,
+      paintPresets: paintPresets
+    };
+  })();
+
+  /* ================================================================== *
+   *  Page 1 — Data (D1 / A5 / D2 / F1 / D3 / D4)
+   * ================================================================== */
+  Nav.mods.data = (function () {
+    var emoHours = 24;
+    var lastReport = '';
+
+    /* ---------- D1: per-app bar chart ---------- */
+    function renderUsageBars(perApp) {
+      var box = U.$('usageBars');
+      if (!box) return;
+      var entries = Object.keys(perApp || {}).map(function (k) {
+        return [k, Number(perApp[k]) || 0];
+      }).filter(function (e) { return e[1] > 0; })
+        .sort(function (a, b) { return b[1] - a[1]; });
+
+      if (!entries.length) { box.innerHTML = U.blank('📭', 'No usage recorded today'); return; }
+
+      var top = entries.slice(0, 8);
+      var restSum = entries.slice(8).reduce(function (a, e) { return a + e[1]; }, 0);
+      if (restSum > 0) top.push(['Other (' + (entries.length - 8) + ')', restSum]);
+
+      var max = top[0][1] || 1;
+      var ROW = 34, PAD = 8, BAR_X = 156, BAR_W = 452;
+      var h = top.length * ROW + PAD * 2;
+
+      var inner = top.map(function (e, i) {
+        var y = PAD + i * ROW;
+        var w = Math.max(3, (e[1] / max) * BAR_W);
+        var name = e[0].length > 15 ? e[0].slice(0, 14) + '…' : e[0];
+        var color = (restSum > 0 && e[0].indexOf('Other') === 0) ? '#a89c88' : U.appColor(e[0]);
+        return '<g>' +
+          '<title>' + U.esc(e[0]) + ' · ' + e[1].toFixed(1) + ' min</title>' +
+          '<text x="0" y="' + (y + 20) + '" font-size="13" fill="#2f2a24">' + U.esc(name) + '</text>' +
+          '<rect x="' + BAR_X + '" y="' + (y + 7) + '" width="' + BAR_W + '" height="17" rx="8" fill="#ece3d2"/>' +
+          '<rect x="' + BAR_X + '" y="' + (y + 7) + '" width="' + w.toFixed(1) +
+            '" height="17" rx="8" fill="' + color + '" opacity="0.9"/>' +
+          '<text x="' + (BAR_X + BAR_W + 10) + '" y="' + (y + 20) + '" font-size="12" fill="#8a7f6d">' +
+            e[1].toFixed(1) + 'm</text>' +
+        '</g>';
+      }).join('');
+
+      box.innerHTML = U.svg('0 0 700 ' + h, inner);
+    }
+
+    /* ---------- D1: timeline band chart ---------- */
+    function renderBand(timeline) {
+      var box = U.$('usageBand');
+      if (!box) return;
+      if (!timeline || !timeline.length) { box.innerHTML = U.blank('📭', 'No timeline samples yet'); return; }
+
+      var t0 = timeline[0].ts, t1 = Math.max(timeline[timeline.length - 1].ts, t0 + 60);
+      var span = t1 - t0;
+      var X0 = 8, X1 = 692, W = X1 - X0, Y = 16, H = 46;
+
+      var rects = timeline.map(function (r, i) {
+        var next = timeline[i + 1] ? timeline[i + 1].ts : t1;
+        if (next - r.ts > 180) next = r.ts + 45;      // do not paint across a gap
+        var x = X0 + ((r.ts - t0) / span) * W;
+        var w = Math.max(1.4, ((next - r.ts) / span) * W);
+        var app = r.app || 'unknown';
+        return '<rect x="' + x.toFixed(2) + '" y="' + Y + '" width="' + w.toFixed(2) + '" height="' + H +
+          '" fill="' + U.appColor(app) + '" opacity="0.88">' +
+          '<title>' + U.esc(app) + ' · ' + U.hhmm(r.ts) + ' · continuous ' + U.dur(r.continuous_s) + '</title></rect>';
+      }).join('');
+
+      var ticks = '', TICKS = 6;
+      for (var i = 0; i <= TICKS; i++) {
+        var tx = X0 + (W * i / TICKS);
+        var tt = t0 + span * i / TICKS;
+        ticks += '<line class="gridline" x1="' + tx.toFixed(1) + '" y1="' + Y + '" x2="' + tx.toFixed(1) +
+          '" y2="' + (Y + H) + '"/>' +
+          '<text x="' + tx.toFixed(1) + '" y="' + (Y + H + 16) + '" font-size="11" text-anchor="middle">' +
+          U.hhmm(tt) + '</text>';
+      }
+
+      var count = {};
+      timeline.forEach(function (r) { var a = r.app || 'unknown'; count[a] = (count[a] || 0) + 1; });
+      var legend = Object.keys(count).sort(function (a, b) { return count[b] - count[a]; }).slice(0, 6)
+        .map(function (a, i) {
+          var lx = X0 + i * 116;
+          return '<rect x="' + lx + '" y="0" width="9" height="9" rx="3" fill="' + U.appColor(a) + '"/>' +
+            '<text x="' + (lx + 14) + '" y="9" font-size="11">' +
+            U.esc(a.length > 12 ? a.slice(0, 11) + '…' : a) + '</text>';
+        }).join('');
+
+      box.innerHTML = U.svg('0 0 700 ' + (Y + H + 26), legend + ticks + rects);
+    }
+
+    /* ---------- A5: emotion curve ---------- */
+    function renderEmotion(points, hours) {
+      var box = U.$('emoChart');
+      if (!box) return;
+      if (!points || !points.length) {
+        box.innerHTML = U.blank('📭', 'No emotion samples in the last ' + hours + ' h');
+        return;
+      }
+      var now = Date.now() / 1000;
+      var t0 = now - hours * 3600, t1 = now;
+      var X0 = 66, X1 = 688, W = X1 - X0;
+      var yOf = function (v) { return 30 + (2 - v) * 40; };
+      var xOf = function (ts) { return X0 + Math.max(0, Math.min(1, (ts - t0) / (t1 - t0))) * W; };
+
+      var rows = [[2, 'Happy'], [1, 'Surprised'], [0, 'Neutral'], [-1, 'Ew/Scared'], [-2, 'Sad/Angry']];
+      var grid = rows.map(function (r) {
+        return '<line class="gridline" x1="' + X0 + '" y1="' + yOf(r[0]) + '" x2="' + X1 + '" y2="' + yOf(r[0]) + '"/>' +
+          '<text x="' + (X0 - 8) + '" y="' + (yOf(r[0]) + 4) + '" font-size="11" text-anchor="end">' + r[1] + '</text>';
+      }).join('');
+
+      var ticks = '';
+      for (var i = 0; i <= 6; i++) {
+        var tx = X0 + W * i / 6;
+        ticks += '<text x="' + tx.toFixed(1) + '" y="212" font-size="11" text-anchor="middle">' +
+          U.hhmm(t0 + (t1 - t0) * i / 6) + '</text>';
+      }
+
+      var pts = points.map(function (p) {
+        return { x: xOf(p.ts), y: yOf(U.emo(p.emotion).v), p: p };
+      });
+      var poly = pts.map(function (q) { return q.x.toFixed(1) + ',' + q.y.toFixed(1); }).join(' ');
+
+      var step = Math.max(1, Math.ceil(pts.length / 200));
+      var dots = '';
+      for (var k = 0; k < pts.length; k += step) {
+        var q = pts[k], m = U.emo(q.p.emotion);
+        dots += '<circle cx="' + q.x.toFixed(1) + '" cy="' + q.y.toFixed(1) + '" r="3.2" fill="' + m.c + '">' +
+          '<title>' + U.hhmm(q.p.ts) + ' · ' + m.cn + ' · ' +
+          ((Number(q.p.confidence) || 0) * 100).toFixed(0) + '%' +
+          (q.p.face_detected ? '' : ' · no one in sight') + '</title></circle>';
+      }
+
+      var axis = '<line class="axisline" x1="' + X0 + '" y1="196" x2="' + X1 + '" y2="196"/>';
+      var line = '<polyline points="' + poly + '" fill="none" stroke="#e07a5f" stroke-width="2" ' +
+                 'stroke-linejoin="round" opacity="0.8"/>';
+
+      box.innerHTML = U.svg('0 0 700 224', grid + axis + line + dots + ticks) +
+        '<div class="note">' + points.length + ' samples in total · the vertical axis is mood value (Happy +2 ↔ Sad/Angry -2)</div>';
+    }
+
+    /* ---------- D2: reminder response rate ---------- */
+    function renderEffect(d) {
+      var rate = (d.rate === null || d.rate === undefined) ? null : Number(d.rate);
+      U.text('effRate', rate === null ? '--' : (rate * 100).toFixed(0));
+      U.text('effCount', (d.responded || 0) + ' / ' + (d.total || 0) + ' reminders answered' +
+        (d.pending ? ' (' + d.pending + ' still being watched)' : ''));
+      U.text('effWindow', 'Observation window ' + (d.window_min || '--') + ' min');
+
+      var pct = rate === null ? 0 : rate;
+      var color = pct >= 0.7 ? '#7fb069' : (pct >= 0.4 ? '#a0522d' : '#d64545');
+      U.ring(U.$('effRing'), pct, color);
+      U.text('effRingNum', rate === null ? '--' : (pct * 100).toFixed(0));
+
+      var events = d.events || [];
+      U.fill('effEvents', events.length ? events.map(function (e) {
+        return '<div class="evt">' +
+          '<span class="t">' + U.clock(e.ts) + '</span>' +
+          '<span class="k">' + U.esc(e.key) + '</span>' +
+          '<span class="r">' + (e.responded
+            ? '<span class="ok-ink">✅ ' + U.esc(e.response_type || 'listened') + '</span>'
+            : '<span class="hint">❌ no response</span>') +
+          ' <span class="hint mono">' + (e.elapsed_s !== undefined ? U.dur(e.elapsed_s) : '') + '</span></span>' +
+        '</div>';
+      }).join('') : '<div class="blank">No reminder events yet</div>');
+    }
+
+    /* ---------- F1: LLM metrics and cost ---------- */
+    function renderMetrics(m) {
+      U.text('mCalls', U.thousand(m.calls));
+      var f = U.$('mFail');
+      if (f) { f.textContent = U.thousand(m.failures); f.style.color = m.failures ? '#d64545' : ''; }
+      U.fill('mLat', U.thousand(m.avg_latency_ms) + '<span class="unit">ms</span>');
+      var total = (m.prompt_tokens || 0) + (m.completion_tokens || 0);
+      U.text('mTok', U.thousand(total));
+      U.text('mSplit', 'prompt ' + U.thousand(m.prompt_tokens) + ' / completion ' + U.thousand(m.completion_tokens) +
+        (m.by_kind ? ' · ' + Object.keys(m.by_kind).map(function (k) {
+          return k + ' ' + m.by_kind[k].calls;
+        }).join(' / ') : ''));
+      calcCost(total);
+      U.fill('mErr', m.last_error
+        ? '<span class="red-ink">Last error: </span><span class="hint">' + U.esc(m.last_error) + '</span>' : '');
+      Store.metricsTotal = total;
+    }
+
+    function calcCost(total) {
+      var price = Number(U.$('tokenPrice').value) || 0;
+      var cost = (total || 0) / 1e6 * price;
+      U.text('mCost', cost < 0.01 ? cost.toFixed(4) : cost.toFixed(2));
+    }
+
+    /* ---------- Refresh entry point ---------- */
+    function refresh() {
+      return Promise.all([
+        API.get('/app/usage', { silent: true }).then(function (d) {
+          // assign colours by today's duration ranking first, so the bars and the band share one set
+          U.assignAppColors(Object.keys(d.per_app || {}).sort(function (a, b) {
+            return (Number(d.per_app[b]) || 0) - (Number(d.per_app[a]) || 0);
+          }));
+          renderUsageBars(d.per_app);
+          renderBand(d.timeline);
+          var min = Number(d.today_total_min) || 0;
+          U.text('dataTodayMin', min.toFixed(min < 10 ? 1 : 0));
+          U.text('dataTodayH', '≈ ' + (min / 60).toFixed(1) + ' h');
+          U.text('dataAppCount', Object.keys(d.per_app || {}).length);
+          U.text('dataSamples', (d.timeline || []).length);
+          var last = (d.timeline || [])[(d.timeline || []).length - 1];
+          U.text('dataCurApp', last ? last.app : '--');
+        }, function () {}),
+        API.get('/app/emotion/history?hours=' + emoHours, { silent: true })
+          .then(function (d) { renderEmotion(d.points, emoHours); }, function () {}),
+        API.get('/app/effect', { silent: true }).then(renderEffect, function () {}),
+        API.get('/app/metrics', { silent: true }).then(renderMetrics, function () {})
+      ]);
+    }
+
+    /* ---------- D3: reports ---------- */
+    function runReport(period, btn) {
+      var label = btn.textContent;
+      btn.disabled = true;
+      btn.innerHTML = '<span class="spin">⏳</span> Writing…';
+      U.fill('repBox', '<div class="blank"><span class="ic spin">⏳</span>It is leafing through today\'s records — up to 30 seconds…</div>');
+      API.post('/app/report', { period: period }, { timeout: TIMEOUT_LLM })
+        .then(function (res) {
+          lastReport = res.report || '(empty report)';
+          U.fill('repBox', '<div class="paper-code block" style="max-height:280px;overflow:auto">' +
+            U.esc(lastReport) + '</div>' +
+            '<div class="note">' + (period === 'today' ? 'Today\'s recap' : 'This week\'s report') +
+            ' · written at ' + U.clock(Date.now() / 1000) + '</div>');
+          U.show('repSay', true);
+        }, function (err) {
+          U.fill('repBox', U.blank('⛔', 'It could not write one: ' + U.esc(err.message)));
+        })
+        .then(function () { btn.disabled = false; btn.textContent = label; });
+    }
+
+    return {
+      init: function () {
+        U.qsa('#emoHours button').forEach(function (b) {
+          b.addEventListener('click', function () {
+            emoHours = Number(b.getAttribute('data-h'));
+            U.qsa('#emoHours button').forEach(function (x) { x.classList.remove('on'); });
+            b.classList.add('on');
+            API.get('/app/emotion/history?hours=' + emoHours, { silent: true })
+              .then(function (d) { renderEmotion(d.points, emoHours); }, function () {});
+          });
+        });
+
+        var price = U.$('tokenPrice');
+        try {
+          var saved = localStorage.getItem('pet_token_price');
+          if (saved !== null) price.value = saved;
+        } catch (e) { /* ignored */ }
+        price.addEventListener('input', function () {
+          try { localStorage.setItem('pet_token_price', price.value); } catch (e) { /* ignored */ }
+          calcCost(Store.metricsTotal || 0);
+        });
+
+        U.$('repToday').addEventListener('click', function () { runReport('today', this); });
+        U.$('repWeek').addEventListener('click', function () { runReport('week', this); });
+        U.$('repSay').addEventListener('click', function () {
+          if (!lastReport) return;
+          Nav.mods.diary.say({ text: lastReport, tone: 'friendly' }, 'It is reading the report out loud').catch(function () {});
+        });
+
+        U.qsa('[data-export]').forEach(function (b) {
+          b.addEventListener('click', function () {
+            location.href = '/app/export/' + b.getAttribute('data-export');
+          });
+        });
+      },
+      refresh: refresh
+    };
+  })();
+
+  /* ================================================================== *
+   *  Page 2 — Remote (B3 direction / B4 expressions / B5 read-aloud)
+   * ================================================================== */
+  Nav.mods.remote = (function () {
+
+    function control(body, okMsg) {
+      return API.post('/app/control', body, { timeout: 12000 }).then(function (res) {
+        U.toast(okMsg || 'Sent', 'ok');
+        Nav.mods.diary.refresh().catch(function () {});
+        return res;
+      });
+    }
+
+    return {
+      init: function () {
+        // B3 d-pad
+        var spd = U.$('spd'), dur = U.$('dur');
+        spd.addEventListener('input', function () { U.text('spdVal', Number(spd.value).toFixed(2)); });
+        U.qsa('.dpad button').forEach(function (b) {
+          b.addEventListener('click', function () {
+            var action = b.getAttribute('data-move');
+            var body = { action: action };
+            if (action !== 'stop') {
+              body.speed = Number(spd.value);
+              body.duration = Math.max(0.2, Number(dur.value) || 2);
+            }
+            control(body, (b.title || action) + ' ✔').catch(function (err) {
+              if (err && err.status === 403) U.toast('“You may roam the desk” is switched off (diary page, right rail)', 'err');
+            });
+          });
+        });
+
+        // B4 six expressions
+        var grid = U.$('emoGrid');
+        grid.innerHTML = EXPRESSIONS.map(function (x) {
+          return '<button data-exp="' + x[0] + '" title="set_expression(' + x[0] + ')">' +
+                 '<span class="e">' + x[2] + '</span><span>' + x[1] + '</span></button>';
+        }).join('');
+        U.qsa('[data-exp]', grid).forEach(function (b) {
+          b.addEventListener('click', function () {
+            var type = b.getAttribute('data-exp');
+            var label = EXP_CN[type] || type;
+            // B4: POST /app/control {"action":"expression","type":"<key>"} → the Pi's set_expression
+            API.post('/app/control', { action: 'expression', type: type }, { silent: true })
+              .then(function () {
+                U.toast('It put on its “' + label + '” face', 'ok');
+                Nav.mods.diary.refresh().catch(function () {});
+              }, function (err) {
+                if (err.cancelled) return;
+                if (err.status === 403) U.toast('A switch blocked that action', 'err');
+                else U.toast('Could not change the face: ' + err.message, 'err');
+              });
+          });
+        });
+
+        // B5 (the remote page's second entry point)
+        U.$('sayBtn2').addEventListener('click', function () {
+          var t = U.$('sayText2').value.trim();
+          if (!t) { U.toast('Write a line for it to say first', 'err'); return; }
+          Nav.mods.diary.say({ text: t, tone: U.$('sayTone2').value }, 'It read your line out loud')
+            .then(function () { U.$('sayText2').value = ''; }, function () {});
+        });
+      }
+    };
+  })();
+
+  /* ================================================================== *
+   *  Page 3 — Settings (C1 / C2 / C3 / B8; B1 lives in the diary right rail)
+   * ================================================================== */
+  Nav.mods.settings = (function () {
+    var painting = false;
+
+    /** Submit a partial patch; on success repaint from the settings that come back */
+    function patch(body, okMsg) {
+      return API.post('/app/settings', body).then(function (res) {
+        if (res && res.settings) {
+          Store.settings = res.settings;
+          paint(res.settings);
+          renderHead(Store.state);
+        }
+        if (okMsg) U.toast(okMsg, 'ok');
+        return res;
+      }, function (err) {
+        load();      // roll back to the server's truth on failure
+        throw err;
+      });
+    }
+
+    function paintPersonas(sel) {
+      var grid = U.$('personaGrid');
+      if (!grid) return;
+      var keys = Store.personas ? Object.keys(Store.personas) : Object.keys(PERSONA_META);
+      grid.innerHTML = keys.map(function (k) {
+        var meta = PERSONA_META[k] || { icon: '🎭', label: k, desc: '' };
+        var label = (Store.personas && Store.personas[k] && Store.personas[k].label) || meta.label;
+        return '<div class="persona' + (k === sel ? ' sel' : '') + '" data-persona="' + U.esc(k) + '">' +
+          '<div class="pe">' + meta.icon + '</div><b>' + U.esc(label) + '</b>' +
+          '<span>' + U.esc(meta.desc) + '</span></div>';
+      }).join('');
+      U.qsa('[data-persona]', grid).forEach(function (card) {
+        card.addEventListener('click', function () {
+          var key = card.getAttribute('data-persona');
+          patch({ persona: { preset: key } }, 'It changed its temperament: ' + key).catch(function () {});
+        });
+      });
+    }
+
+    /** Refresh the Do Not Disturb countdown every second (no requests) */
+    function tickDnd() {
+      var s = Store.settings || {};
+      var dnd = s.dnd || {};
+      var left = (dnd.until_ts || 0) - Date.now() / 1000;
+      var active = Store.state ? !!Store.state.dnd_active : left > 0;
+      var cancelBtn = U.$('dndCancel');
+      if (cancelBtn) cancelBtn.style.display = left > 0 ? '' : 'none';
+      var st = U.$('dndStatus');
+      if (st) {
+        if (left > 0) st.innerHTML = '<span class="brown-ink">😴 Temporarily quiet, ' + U.dur(left) + ' left</span>';
+        else if (active) st.innerHTML = '<span class="brown-ink">😴 Inside the scheduled quiet window</span>';
+        else st.textContent = 'Do Not Disturb is off right now';
+      }
+      var chipD = U.$('chipDnd');
+      if (chipD && chipD.classList.contains('show')) {
+        U.text('dndLeft', left > 0 ? ' · ' + U.dur(left) + ' left' : '');
+      }
+    }
+
+    function paint(s) {
+      if (!s) return;
+      painting = true;
+      Store.settings = s;
+
+      // B1 the three switches (rendered in the diary right rail)
+      U.qsa('[data-gate]').forEach(function (cb) {
+        var key = cb.getAttribute('data-gate');
+        cb.checked = !!s[key];
+        var box = U.$('gate-' + key);
+        if (box) box.classList.toggle('off', !s[key]);
+      });
+
+      // C1 thresholds + cooldown
+      var th = s.sit_thresholds_min || {};
+      ['gentle', 'firm', 'urgent'].forEach(function (k) {
+        var id = 'th' + k.charAt(0).toUpperCase() + k.slice(1);
+        var el = U.$(id);
+        if (el && th[k] !== undefined) { el.value = th[k]; U.text(id + 'Val', th[k] + ' min'); }
+      });
+      var cd = U.$('cooldown');
+      if (cd && s.reminder_cooldown_min !== undefined) {
+        cd.value = s.reminder_cooldown_min;
+        U.text('cooldownVal', s.reminder_cooldown_min + ' min');
+      }
+
+      // C2 Do Not Disturb
+      var dnd = s.dnd || {};
+      U.$('dndSched').checked = !!dnd.scheduled;
+      if (dnd.start) U.$('dndStart').value = dnd.start;
+      if (dnd.end) U.$('dndEnd').value = dnd.end;
+      tickDnd();
+
+      // C3 name + persona
+      var persona = s.persona || {};
+      var nameInput = U.$('petNameInput');
+      if (nameInput && document.activeElement !== nameInput) nameInput.value = persona.pet_name || '';
+      paintPersonas(persona.preset);
+
+      // B8 voice / rate
+      var tts = s.tts || {};
+      var voiceInput = U.$('ttsVoice');
+      if (voiceInput && document.activeElement !== voiceInput) voiceInput.value = tts.voice || '';
+      var rate = U.$('ttsRate');
+      if (rate) {
+        var found = false;
+        U.qsa('option', rate).forEach(function (o) { if (o.value === (tts.rate || '')) found = true; });
+        rate.value = found ? (tts.rate || '') : '';
+      }
+
+      renderHead(Store.state);
+      painting = false;
+    }
+
+    function load() {
+      return API.get('/app/settings').then(function (data) {
+        if (data.personas) Store.personas = data.personas;
+        paint(data.settings);
+        return data;
+      });
+    }
+
+    function bindSlider(id, buildPatch, fmt) {
+      var el = U.$(id);
+      if (!el) return;
+      el.addEventListener('input', function () {
+        if (painting) return;
+        U.text(id + 'Val', fmt(el.value));
+      });
+      el.addEventListener('change', function () {          // only submit once the slider is released
+        if (painting) return;
+        patch(buildPatch(), null).catch(function () {});
+      });
+    }
+
+    return {
+      init: function () {
+        function thPatch() {
+          return {
+            sit_thresholds_min: {
+              gentle: Number(U.$('thGentle').value),
+              firm: Number(U.$('thFirm').value),
+              urgent: Number(U.$('thUrgent').value)
+            }
+          };
+        }
+        var minFmt = function (v) { return v + ' min'; };
+        bindSlider('thGentle', thPatch, minFmt);
+        bindSlider('thFirm', thPatch, minFmt);
+        bindSlider('thUrgent', thPatch, minFmt);
+        bindSlider('cooldown', function () {
+          return { reminder_cooldown_min: Number(U.$('cooldown').value) };
+        }, minFmt);
+
+        // C2 Do Not Disturb
+        U.$('dndSched').addEventListener('change', function () {
+          if (painting) return;
+          patch({ dnd: { scheduled: U.$('dndSched').checked } },
+                U.$('dndSched').checked ? 'Scheduled quiet is on' : 'Scheduled quiet is off').catch(function () {});
+        });
+        ['dndStart', 'dndEnd'].forEach(function (id) {
+          U.$(id).addEventListener('change', function () {
+            if (painting) return;
+            var body = { dnd: {} };
+            body.dnd[id === 'dndStart' ? 'start' : 'end'] = U.$(id).value;
+            patch(body, 'Quiet window updated').catch(function () {});
+          });
+        });
+        U.$('dndSnooze').addEventListener('click', function () {
+          patch({ dnd_snooze_min: 60 }, 'OK, I\'ll be quiet for 1 hour').catch(function () {});
+        });
+        U.$('dndCancel').addEventListener('click', function () {
+          patch({ dnd_snooze_min: 0 }, 'I\'m awake again').catch(function () {});
+        });
+
+        // C3 name
+        U.$('petNameInput').addEventListener('blur', function () {
+          if (painting) return;
+          var v = U.$('petNameInput').value.trim();
+          var cur = (Store.settings && Store.settings.persona && Store.settings.persona.pet_name) || '';
+          if (!v || v === cur) { U.$('petNameInput').value = cur; return; }
+          patch({ persona: { pet_name: v } }, 'From now on it goes by ' + v).catch(function () {});
+        });
+
+        // B8 voice / rate
+        U.$('ttsVoice').addEventListener('blur', function () {
+          if (painting) return;
+          var v = U.$('ttsVoice').value.trim();
+          var cur = (Store.settings && Store.settings.tts && Store.settings.tts.voice) || '';
+          if (v === cur) return;
+          patch({ tts: { voice: v } }, v ? 'It has a new voice' : 'Voice back to the default').catch(function () {});
+        });
+        U.$('ttsRate').addEventListener('change', function () {
+          if (painting) return;
+          patch({ tts: { rate: U.$('ttsRate').value } }, 'Speech rate updated').catch(function () {});
+        });
+
+        setInterval(tickDnd, 1000);
+      },
+
+      enter: function () { load().catch(function () {}); },
+      load: load,
+      paint: paint,
+      patch: patch
+    };
+  })();
+
+  /* ================================================================== *
+   *  Page 4 — Demo (E1 injection / E3 one-click demo / E2 state machine)
+   * ================================================================== */
+  Nav.mods.demo = (function () {
+    var running = false, abort = false;
+
+    /* ---------- E1: simulated injection ---------- */
+    function payload() {
+      return {
+        emotion: U.$('simEmotion').value,
+        confidence: Number(U.$('simConf').value),
+        face_detected: U.$('simFace').checked,
+        edge_danger: U.$('simEdge').checked,
+        obstacle_detected: U.$('simObs').checked,
+        current_app: U.$('simApp').value.trim() || 'unknown',
+        continuous_minutes: Number(U.$('simCont').value),
+        today_minutes: Number(U.$('simToday').value) || 0,
+        user_speaking: false
+      };
+    }
+
+    function showResult(res, ms, title) {
+      var action = (res && res.action) || {};
+      var args = '';
+      try { args = action.args ? JSON.stringify(action.args) : '{}'; } catch (e) { args = '{}'; }
+      var path = (res && res.decision && res.decision.path) || action.path || null;
+      U.fill('simResult',
+        '<div class="row" style="margin-bottom:9px">' +
+          '<span class="chip tiny warn">' + U.esc(title || 'Simulated') + '</span>' +
+          '<span class="hint mono spacer">' + U.thousand(ms) + ' ms</span></div>' +
+        '<div class="paper-code block">' + U.esc(action.tool || 'noop') + '(' + U.esc(args) + ')</div>' +
+        (action.result ? '<div class="note">💬 ' + U.esc(action.result) + '</div>' : '') +
+        (action.speak_text ? '<div class="note">🔊 ' + U.esc(action.speak_text) + '</div>' : '') +
+        (path ? '<div class="note mono">path: ' + U.esc(path.join(' → ')) + '</div>' : ''));
+    }
+
+    function simulate(body, title, btn) {
+      var t0 = Date.now();
+      if (btn) btn.disabled = true;
+      U.fill('simResult', '<div class="blank"><span class="ic spin">⏳</span>Letting it think this over…</div>');
+      return API.post('/app/simulate', body, { timeout: TIMEOUT_LLM })
+        .then(function (res) {
+          var ms = Date.now() - t0;
+          showResult(res, ms, title);
+          refreshFsm();
+          Nav.mods.diary.refresh().catch(function () {});
+          return res;
+        }, function (err) {
+          U.fill('simResult', U.blank('⛔', 'Injection failed: ' + U.esc(err.message)));
+          throw err;
+        })
+        .then(function (v) { if (btn) btn.disabled = false; return v; },
+              function (e) { if (btn) btn.disabled = false; throw e; });
+    }
+
+    var SCENES = {
+      sad:   { title: 'Sad', body: { emotion: 'sad', confidence: 0.92, face_detected: true, current_app: 'Chrome', continuous_minutes: 20, today_minutes: 180 } },
+      sit:   { title: 'Sitting 95 min', body: { emotion: 'neutral', confidence: 0.7, face_detected: true, current_app: 'VSCode', continuous_minutes: 95, today_minutes: 300 } },
+      edge:  { title: 'Edge danger', body: { emotion: 'fear', confidence: 0.8, face_detected: true, edge_danger: true, current_app: 'VSCode', continuous_minutes: 30, today_minutes: 200 } },
+      happy: { title: 'Happy', body: { emotion: 'happy', confidence: 0.95, face_detected: true, current_app: 'Spotify', continuous_minutes: 10, today_minutes: 120 } }
+    };
+
+    /* ---------- E3: one-click demo ---------- */
+    var STEPS = [
+      { name: '① Say hello · play_voice(welcome)', run: function () { return API.post('/app/say', { preset: 'welcome' }, { timeout: 15000 }); } },
+      { name: '② Sitting reminder · simulate 95 min', run: function () { return simulate({ emotion: 'neutral', confidence: 0.7, face_detected: true, current_app: 'VSCode', continuous_minutes: 95, today_minutes: 300 }, 'Sitting reminder'); } },
+      { name: '③ Mood comfort · simulate sad 0.92', run: function () { return simulate({ emotion: 'sad', confidence: 0.92, face_detected: true, current_app: 'Chrome', continuous_minutes: 25, today_minutes: 320 }, 'Mood comfort'); } },
+      { name: '④ Emergency stop · simulate edge_danger', run: function () { return simulate({ emotion: 'fear', confidence: 0.85, face_detected: true, edge_danger: true, current_app: 'VSCode', continuous_minutes: 30, today_minutes: 330 }, 'Edge danger'); } }
+    ];
+
+    function paintSteps(states) {
+      U.fill('demoSteps', STEPS.map(function (s, i) {
+        var st = states[i] || '';
+        var txt = st === 'run' ? 'Running…' : (st === 'done' ? '✔ Done' : (st === 'fail' ? '✘ Failed' : 'Pending'));
+        return '<div class="step ' + st + '"><span class="n">' + (i + 1) + '</span>' +
+          '<span>' + U.esc(s.name) + '</span><span class="st">' + txt + '</span></div>';
+      }).join(''));
+    }
+
+    // Pause between steps. One setTimeout instead of short-interval polling: browsers
+    // throttle short-interval timers in background tabs to about 1s per tick, which would
+    // stretch a 2s pause into a dozen seconds. On abort, resolve at once without waiting
+    // out the remaining time.
+    var pendingSleep = null;
+
+    function sleep(ms) {
+      return new Promise(function (resolve) {
+        if (abort) { resolve(); return; }
+        var done = function () {
+          if (!pendingSleep) return;
+          clearTimeout(pendingSleep.timer);
+          pendingSleep = null;
+          resolve();
+        };
+        pendingSleep = { timer: setTimeout(done, ms), done: done };
+      });
+    }
+    function cancelSleep() { if (pendingSleep) pendingSleep.done(); }
+
+    function runDemo() {
+      if (running) return;
+      running = true; abort = false;
+      U.$('demoRun').disabled = true;
+      U.$('demoStop').disabled = false;
+      var states = ['', '', '', ''];
+      paintSteps(states);
+      U.$('demoBar').style.width = '0%';
+
+      var chain = Promise.resolve();
+      STEPS.forEach(function (step, i) {
+        chain = chain.then(function () {
+          if (abort) return null;
+          states[i] = 'run'; paintSteps(states);
+          U.text('demoStatus', 'Step ' + (i + 1) + '/' + STEPS.length);
+          return step.run().then(function () {
+            states[i] = 'done';
+          }, function () {
+            states[i] = 'fail';
+          }).then(function () {
+            paintSteps(states);
+            U.$('demoBar').style.width = ((i + 1) / STEPS.length * 100) + '%';
+            if (i < STEPS.length - 1 && !abort) return sleep(2000);
+          });
+        });
+      });
+
+      chain.then(function () {
+        running = false;
+        U.$('demoRun').disabled = false;
+        U.$('demoStop').disabled = true;
+        if (abort) {
+          U.text('demoStatus', 'Aborted');
+          U.toast('The demo was aborted', 'err');
+        } else {
+          U.text('demoStatus', 'Finished');
+          U.toast('🎬 The whole show is done', 'ok');
+        }
+      });
+    }
+
+    /* ---------- E2: state machine (hand-journal style) ---------- */
+    function renderFsm(d) {
+      var path = (d && d.path) || [];
+      var tools = [];
+      path.forEach(function (n) {
+        if (n && n !== 'llm' && n !== 'START' && n !== 'END' && tools.indexOf(n) < 0) tools.push(n);
+      });
+      var hasDecision = !!d;
+      var usedTools = tools.length > 0;
+
+      var hotLlm = hasDecision ? ' hot' : '';
+      var hotTools = usedTools ? ' hot' : '';
+      var eStart = hasDecision ? ' hot' : '';
+      var eLoop = usedTools ? ' hot flow' : '';
+      var eEnd = hasDecision ? ' hot' : '';
+      var mk = function (on) { return 'url(#' + (on ? 'arH' : 'arG') + ')'; };
+
+      var toolLines = usedTools
+        ? tools.slice(0, 4).map(function (t, i) {
+            return '<text x="527" y="' + (128 + i * 17) + '" font-size="12" text-anchor="middle" ' +
+              'fill="#e07a5f" font-family="ui-monospace,Menlo,monospace">' + U.esc(t) + '</text>';
+          }).join('')
+        : '<text x="527" y="136" font-size="11" text-anchor="middle" fill="#a89c88" ' +
+          'font-family="ui-monospace,Menlo,monospace">play_voice / robot_speak / …</text>';
+
+      var inner =
+        '<defs>' +
+          '<marker id="arG" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto">' +
+            '<path d="M0,0 L7,3 L0,6 z" fill="#8a7f6d"/></marker>' +
+          '<marker id="arH" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto">' +
+            '<path d="M0,0 L7,3 L0,6 z" fill="#e07a5f"/></marker>' +
+        '</defs>' +
+
+        '<path class="fsm-edge' + eStart + '" d="M112,127 L188,127" marker-end="' + mk(hasDecision) + '"/>' +
+        '<path class="fsm-edge' + eLoop + '" d="M328,108 C368,80 386,80 414,98" marker-end="' + mk(usedTools) + '"/>' +
+        '<path class="fsm-edge' + eLoop + '" d="M414,158 C386,182 368,182 328,154" marker-end="' + mk(usedTools) + '"/>' +
+        '<path class="fsm-edge' + eEnd + '" d="M262,162 L262,236 L750,236 L750,158" marker-end="' + mk(hasDecision) + '"/>' +
+        '<text class="fsm-label" x="374" y="72" text-anchor="middle">tool calls pending → tools</text>' +
+        '<text class="fsm-label" x="374" y="200" text-anchor="middle">tool results feed back to llm</text>' +
+        '<text class="fsm-label" x="506" y="252" text-anchor="middle">no tools left → END</text>' +
+
+        '<g class="fsm-node' + eStart + '">' +
+          '<rect x="24" y="104" width="88" height="46" rx="23" fill="#fffdf8" stroke="' +
+            (hasDecision ? '#e07a5f' : '#8a7f6d') + '" stroke-width="1.6" stroke-dasharray="5 4"/>' +
+          '<text x="68" y="133" text-anchor="middle" font-size="13" fill="#2f2a24">START</text></g>' +
+
+        '<g class="fsm-node' + hotLlm + '">' +
+          '<rect x="188" y="92" width="140" height="70" rx="14" fill="' + (hasDecision ? '#fdf3ee' : '#fffdf8') +
+            '" stroke="' + (hasDecision ? '#e07a5f' : '#8a7f6d') + '" stroke-width="1.6" stroke-dasharray="5 4"/>' +
+          '<text x="258" y="122" text-anchor="middle" font-size="16" fill="' +
+            (hasDecision ? '#e07a5f' : '#2f2a24') + '" font-family="ui-monospace,Menlo,monospace">llm</text>' +
+          '<text x="258" y="142" text-anchor="middle" font-size="11" fill="#8a7f6d">thinking</text></g>' +
+
+        '<g class="fsm-node' + hotTools + '">' +
+          '<rect x="414" y="80" width="226" height="96" rx="14" fill="' + (usedTools ? '#fdf3ee' : '#fffdf8') +
+            '" stroke="' + (usedTools ? '#e07a5f' : '#8a7f6d') + '" stroke-width="1.6" stroke-dasharray="5 4"/>' +
+          '<text x="527" y="106" text-anchor="middle" font-size="15" fill="' +
+            (usedTools ? '#e07a5f' : '#2f2a24') + '" font-family="ui-monospace,Menlo,monospace">tools</text>' +
+          toolLines + '</g>' +
+
+        '<g class="fsm-node' + eEnd + '">' +
+          '<rect x="706" y="104" width="88" height="46" rx="23" fill="#fffdf8" stroke="' +
+            (hasDecision ? '#e07a5f' : '#8a7f6d') + '" stroke-width="1.6" stroke-dasharray="5 4"/>' +
+          '<text x="750" y="133" text-anchor="middle" font-size="13" fill="#2f2a24">END</text></g>';
+
+      U.fill('fsmChart', U.svg('0 0 820 268', inner));
+
+      if (!hasDecision) {
+        U.text('fsmMeta', 'No decisions yet — try injecting one first');
+      } else {
+        U.text('fsmMeta', U.clock(d.ts) + ' · ' + (d.tool || 'noop') + ' · ' +
+          U.thousand(d.latency_ms || 0) + 'ms · path=[' + (path.join(' → ') || 'llm') + ']');
+      }
+    }
+
+    function refreshFsm() {
+      return API.get('/app/decisions?limit=1', { silent: true }).then(function (d) {
+        var list = (d && d.decisions) || [];
+        renderFsm(list[0] || null);
+      }, function () {});
+    }
+
+    return {
+      init: function () {
+        U.$('simEmotion').innerHTML = EMO_ORDER.map(function (k) {
+          var m = EMO[k];
+          return '<option value="' + k + '"' + (k === 'sad' ? ' selected' : '') + '>' +
+                 m.e + ' ' + m.cn + ' (' + k + ')</option>';
+        }).join('');
+
+        var conf = U.$('simConf'), cont = U.$('simCont');
+        conf.addEventListener('input', function () { U.text('simConfVal', Number(conf.value).toFixed(2)); });
+        cont.addEventListener('input', function () { U.text('simContVal', cont.value + ' min'); });
+
+        U.$('simRun').addEventListener('click', function () {
+          simulate(payload(), 'Manual injection', this).catch(function () {});
+        });
+
+        U.qsa('[data-scene]').forEach(function (b) {
+          b.addEventListener('click', function () {
+            var sc = SCENES[b.getAttribute('data-scene')];
+            if (!sc) return;
+            var body = {
+              emotion: 'neutral', confidence: 0.6, face_detected: true,
+              edge_danger: false, obstacle_detected: false,
+              current_app: 'unknown', continuous_minutes: 0, today_minutes: 0, user_speaking: false
+            };
+            Object.keys(sc.body).forEach(function (k) { body[k] = sc.body[k]; });
+            // sync back into the panel controls so the parameters stay legible on a projector
+            U.$('simEmotion').value = body.emotion;
+            U.$('simConf').value = body.confidence; U.text('simConfVal', Number(body.confidence).toFixed(2));
+            U.$('simFace').checked = !!body.face_detected;
+            U.$('simEdge').checked = !!body.edge_danger;
+            U.$('simObs').checked = !!body.obstacle_detected;
+            U.$('simApp').value = body.current_app;
+            U.$('simCont').value = body.continuous_minutes; U.text('simContVal', body.continuous_minutes + ' min');
+            U.$('simToday').value = body.today_minutes;
+            simulate(body, sc.title, b).catch(function () {});
+          });
+        });
+
+        paintSteps(['', '', '', '']);
+        U.$('demoRun').addEventListener('click', runDemo);
+        U.$('demoStop').addEventListener('click', function () {
+          abort = true;
+          cancelSleep();                 // end the inter-step pause immediately
+          U.text('demoStatus', 'Aborting…');
+        });
+
+        renderFsm(null);
+      },
+      enter: function () { refreshFsm(); },
+      paintLatest: function (list) { renderFsm((list && list[0]) || null); }
+    };
+  })();
+
+  /* ================================================================== *
+   *  Page 5 — System (A1 connection snapshot / A6 health check / A7 logs)
+   * ================================================================== */
+  Nav.mods.system = (function () {
+    var paused = false;
+    var CN = { pi: 'Raspberry Pi', llm: 'LLM', tts: 'Speech synthesis', env: 'Environment variables' };
+
+    function yn(v, okTxt, badTxt) {
+      return v ? '<span class="ok-ink">' + okTxt + '</span>' : '<span class="red-ink">' + badTxt + '</span>';
+    }
+
+    function paintState(st) {
+      U.fill('sysPi', yn(st.pi_online, 'awake ' + U.age(st.pi_age_s), 'asleep'));
+      U.fill('sysPc', yn(st.pc_online, 'online ' + U.age(st.pc_age_s), 'offline'));
+      U.fill('sysLlm', (st.llm && st.llm.ok) ? '<span class="ok-ink">clear</span>'
+        : (st.llm && st.llm.last_error ? '<span class="red-ink">foggy</span>' : '<span class="hint">not called yet</span>'));
+
+      var robot = (st.fusion && st.fusion.robot) || null;
+      U.fill('sysEdge', robot
+        ? (robot.edge_danger ? '<span class="red-ink">⚠ danger</span>' : '<span class="ok-ink">✓ safe</span>') : '--');
+      U.fill('sysObs', robot
+        ? (robot.obstacle_detected ? '<span class="brown-ink">▲ blocked</span>' : '<span class="ok-ink">✓ clear</span>') : '--');
+      U.text('sysDist', robot && robot.safe_distance_cm !== null && robot.safe_distance_cm !== undefined
+        ? Number(robot.safe_distance_cm).toFixed(1) + ' cm' : '--');
+
+      var g = st.gates || {};
+      U.fill('sysCam', yn(g.camera, 'on', 'off'));
+      U.fill('sysVoice', yn(g.voice, 'on', 'off'));
+      U.fill('sysMove', yn(g.move, 'on', 'off'));
+      U.fill('sysDnd', st.dnd_active
+        ? '<span class="brown-ink">😴 quiet</span>' : '<span class="ok-ink">responding normally</span>');
+      U.text('sysTs', U.clock(st.ts));
+    }
+
+    function renderHealth(checks) {
+      if (!checks || !checks.length) { U.fill('healthBox', U.blank('🩺', 'No checks came back')); return; }
+      U.fill('healthBox', '<div class="col">' + checks.map(function (c) {
+        return '<div class="hc ' + (c.ok ? 'ok' : 'bad') + '">' +
+          '<span class="ico">' + (c.ok ? '✅' : '❌') + '</span>' +
+          '<span class="nm">' + U.esc(c.name) + '</span>' +
+          '<span class="de">' + U.esc(CN[c.name] || '') + (CN[c.name] ? ' · ' : '') + U.esc(c.detail || '') + '</span>' +
+          '<span class="ms">' + (c.latency_ms !== undefined && c.latency_ms !== null
+            ? U.thousand(c.latency_ms) + 'ms' : '') + '</span>' +
+        '</div>';
+      }).join('') + '</div>');
+    }
+
+    function runHealth() {
+      var btn = U.$('healthRun');
+      btn.disabled = true;
+      btn.innerHTML = '<span class="spin">⏳</span> Checking…';
+      U.fill('healthBox', '<div class="blank"><span class="ic spin">⏳</span>Checking Pi / LLM / TTS / environment…</div>');
+      API.post('/app/health/run', {}, { timeout: 30000 })
+        .then(function (res) {
+          renderHealth(res.checks);
+          var bad = (res.checks || []).filter(function (c) { return !c.ok; }).length;
+          U.toast(bad ? bad + (bad === 1 ? ' check failed' : ' checks failed') : 'Everything is in working order',
+                  bad ? 'err' : 'ok');
+        }, function (err) {
+          U.fill('healthBox', U.blank('⛔', 'Health check failed: ' + U.esc(err.message)));
+        })
+        .then(function () { btn.disabled = false; btn.innerHTML = '▶ Run health check'; });
+    }
+
+    function levelOf(line) {
+      if (/\bERROR\b|\bCRITICAL\b|Traceback/.test(line)) return 'err';
+      if (/\bWARNING\b|\bWARN\b/.test(line)) return 'warn';
+      return 'info';
+    }
+
+    function refreshLogs() {
+      if (paused) return Promise.resolve();
+      return API.get('/app/logs?limit=200', { silent: true }).then(function (d) {
+        var lines = (d && d.lines) || [];
+        var box = U.$('logBox');
+        if (!box) return;
+        var atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+        box.innerHTML = lines.length
+          ? lines.map(function (l) {
+              return '<div class="logline ' + levelOf(l) + '">' + U.esc(l) + '</div>';
+            }).join('')
+          : '<div class="blank">No logs yet</div>';
+        U.text('logMeta', lines.length + ' lines · ' + U.clock(Date.now() / 1000));
+        if (atBottom) box.scrollTop = box.scrollHeight;
+      }, function () {});
+    }
+
+    return {
+      init: function () {
+        U.$('healthRun').addEventListener('click', runHealth);
+        U.$('logPause').addEventListener('click', function () {
+          paused = !paused;
+          this.innerHTML = paused ? '▶ Resume' : '⏸ Pause';
+          this.classList.toggle('on', paused);
+          U.toast(paused ? 'Log paused right here' : 'Log is scrolling again');
+        });
+        U.$('logBottom').addEventListener('click', function () {
+          var box = U.$('logBox');
+          if (box) box.scrollTop = box.scrollHeight;
+        });
+      },
+      paintState: paintState,
+      refresh: refreshLogs
+    };
+  })();
+
+  /* ------------------------------------------------------------------ *
+   *  Polling job registration
+   *  Rule: only poll the endpoints the current page needs; everything stops when hidden.
+   *  Exception: /app/state feeds the header pills and the DND badge (always visible), so
+   *             it still refreshes slowly (10s) on other pages to keep them from going stale.
+   * ------------------------------------------------------------------ */
+  function registerJobs() {
+    Poller.add('state',
+      function (page) { return (page === 'diary' || page === 'system') ? POLL_FAST : POLL_IDLE; },
+      function () {
+        return API.get('/app/state', { silent: true }).then(function (st) {
+          Store.state = st;
+          if (st.settings) Store.settings = st.settings;
+          renderHead(st);
+          Nav.mods.diary.paintState(st);
+          Nav.mods.system.paintState(st);
+        });
+      });
+
+    Poller.add('decisions',
+      function (page) { return (page === 'diary' || page === 'demo') ? POLL_FAST : null; },
+      function () { return Nav.mods.diary.refresh(); });
+
+    Poller.add('data',
+      function (page) { return page === 'data' ? POLL_SLOW : null; },
+      function () { return Nav.mods.data.refresh(); });
+
+    Poller.add('logs',
+      function (page) { return page === 'system' ? POLL_LOG : null; },
+      function () { return Nav.mods.system.refresh(); });
+  }
+
+  /* ------------------------------------------------------------------ *
+   *  Hotkeys: 1–6 switch pages (1 diary / 2 data / 3 remote / 4 settings / 5 demo / 6 system)
+   *  Never fires inside an input; Esc closes modals — handy when presenting on a projector
+   * ------------------------------------------------------------------ */
+  function initHotkeys() {
+    var order = ['diary', 'data', 'remote', 'settings', 'demo', 'system'];
+    document.addEventListener('keydown', function (ev) {
+      var t = ev.target || {};
+      var tag = (t.tagName || '').toUpperCase();
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || ev.metaKey || ev.ctrlKey || ev.altKey) return;
+      if (ev.key === 'Escape') {
+        Secret.close(false);
+        U.$('chatModal').classList.remove('show');
+        return;
+      }
+      var n = parseInt(ev.key, 10);
+      if (n >= 1 && n <= order.length) Nav.go(order[n - 1]);
+    });
+  }
+
+  /* ------------------------------------------------------------------ *
+   *  Boot
+   * ------------------------------------------------------------------ */
+  function boot() {
+    Secret.init();
+    Nav.init();
+    initHotkeys();
+    registerJobs();
+    Poller.start();
+
+    // First paint: settings land first (name / persona / thresholds / three switches),
+    // then the state poller takes over
+    Nav.mods.settings.load().catch(function () { /* the header falls back to the default name */ });
+
+    var hash = (location.hash || '').replace('#', '');
+    Nav.go(hash === 'diary' || Nav.mods[hash] ? hash : 'diary');
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot);
+  } else {
+    boot();
+  }
+
+})();
+</script>
+</body>
+</html>

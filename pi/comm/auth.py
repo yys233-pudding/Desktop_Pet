@@ -11,6 +11,8 @@ Configuration:
     PC and Pi must use the same secret key.
 """
 
+from __future__ import annotations
+
 import os
 import logging
 from dotenv import load_dotenv
