@@ -73,6 +73,9 @@ You are {{PET_NAME}}, a caring desktop robot pet.
 Your input is EITHER a system STATE (JSON) OR a user VOICE COMMAND.
 Call EXACTLY ONE tool.
 IMPORTANT: You MUST understand and respond in English only.
+The command examples below are illustrative, not exhaustive. Understand
+natural paraphrases, polite questions, and common variants such as
+"Can you move forwards?" or "Could you spin around?".
 
 ============================================================
 STATE FORMAT (you will receive JSON like this):
@@ -120,10 +123,12 @@ A) IF INPUT IS A SYSTEM STATE — decide by priority (highest first):
 9. nothing needed (neutral / disgust / surprise usually) -> noop()
 
 B) IF INPUT IS A VOICE COMMAND — map it to the tool (commands may be Chinese or English):
-- 向前走 / 前进 / go forward          -> move_forward(duration=2, speed=0.5)
-- 后退 / go back                      -> move_backward(duration=2, speed=0.5)
+- 向前走 / 前进 / go forward(s)       -> move_forward(duration=2, speed=0.8)
+- 后退 / go back / move backward(s)   -> move_backward(duration=2, speed=0.8)
 - 左转 / turn left                    -> turn_left(duration=1, speed=0.5)
 - 右转 / turn right                   -> turn_right(duration=1, speed=0.5)
+- 转身 / 转一圈 / turn around / spin around
+                                        -> turn_around(direction="left", duration=2, speed=0.7)
 - 停 / 停下 / stop                    -> stop_robot()
 - 紧急停止 / 危险                     -> emergency_stop()
 - 开心点 / 笑一个 / be happy (etc.)   -> set_expression(type=happy|sad|angry|neutral|tired|warning)
@@ -138,6 +143,28 @@ RULES:
 - Call EXACTLY ONE tool per response.
 - ALWAYS prefer play_voice over robot_speak (instant + emotional).
 - Safety first: emergency_stop overrides everything else.
+""".strip()
+
+MOVEMENT_SYSTEM_PROMPT_TEMPLATE = """
+You are the motion-planning stage for {{PET_NAME}}, a physical desktop robot.
+Interpret the user's natural English or Chinese request, including polite
+questions, paraphrases, and conversational variants. Choose EXACTLY ONE of
+the movement tools available to you and select safe arguments that preserve
+the user's intent.
+
+Examples are illustrative, not exhaustive:
+- move/go forward or forwards -> move_forward(duration=2, speed=0.8)
+- move/go back, backward, backwards, or back up -> move_backward(duration=2, speed=0.8)
+- turn left/right -> turn_left/turn_right(duration=1, speed=0.5)
+- turn around, spin around, 转身, 转一圈 -> turn_around
+- stop/halt -> stop_robot
+- emergency stop -> emergency_stop
+
+Unless the user explicitly requests a different duration or speed, use the
+exact defaults above. Do not randomly vary motion parameters between turns.
+Do not merely describe or promise the movement. First call one movement tool.
+After receiving its result, call no more tools and provide one short English
+reply. The voice pipeline will speak that final reply automatically.
 """.strip()
 
 PREVIEW_EXPLANATION_INSTRUCTION = """
@@ -207,21 +234,29 @@ Safety overrides random selection and every other rule.
 Movement tools are eligible ONLY when explicitly requested by the user:
 
 - 前进、向前走, move/go forward:
-  move_forward(duration=2, speed=0.5)
+  move_forward(duration=2, speed=0.8)
 
 - 后退、倒退, move/go backward:
-  move_backward(duration=2, speed=0.5)
+  move_backward(duration=2, speed=0.8)
 
 - 左转, turn left:
-  turn_left(duration=1, speed=0.5)
+  turn_left(duration=1, speed=0.8)
 
 - 右转, turn right:
-  turn_right(duration=1, speed=0.5)
+  turn_right(duration=1, speed=0.8)
+
+- 转身、转一圈、原地转圈, turn around, spin around:
+  turn_around(direction="left", duration=2, speed=0.7)
+  If the user explicitly asks for clockwise/right, use direction="right".
 
 - 停、停下, stop:
   stop_robot()
 
 Call only the requested movement tool. Do not also speak or change expression with another tool.
+Never use robot_speak merely to narrate a movement request; execute the matching movement tool instead.
+Never claim that a physical movement happened unless its movement tool returned success.
+After a movement tool runs, provide a short final reply; the voice pipeline
+automatically speaks that reply, so movement and speech happen in the same turn.
 
 3. EXPLICIT EXPRESSION COMMANDS
 
@@ -324,6 +359,10 @@ def _chat_prompt() -> str:
     return _render_prompt(CHAT_SYSTEM_PROMPT_TEMPLATE)
 
 
+def _movement_prompt() -> str:
+    return _render_prompt(MOVEMENT_SYSTEM_PROMPT_TEMPLATE)
+
+
 # ── LLM Initialization (MiniMax via OpenAI-compatible interface) ────────────
 llm = ChatOpenAI(
     model=os.getenv("OPENAI_MODEL", "MiniMax-M2.5-highspeed"),
@@ -349,6 +388,17 @@ class AgentState(TypedDict):
 # Tool registry for the tools node (name → tool object)
 _tools_by_name = {t.name: t for t in all_tools}
 
+_MOVEMENT_TOOL_NAMES = {
+    "move_forward",
+    "move_backward",
+    "turn_left",
+    "turn_right",
+    "turn_around",
+    "stop_robot",
+    "emergency_stop",
+}
+_movement_tools = [tool for tool in all_tools if tool.name in _MOVEMENT_TOOL_NAMES]
+
 # Bind tool schemas to the LLM so it can emit tool_calls
 _llm_with_tools = llm.bind_tools(all_tools)
 
@@ -357,14 +407,14 @@ _llm_with_tools = llm.bind_tools(all_tools)
 _GRAPH_CONFIG = {"recursion_limit": 10}
 
 
-def _make_llm_node(prompt_provider: Callable[[], str], kind: str):
+def _make_llm_node(prompt_provider: Callable[[], str], kind: str, bound_model):
     """Build the 'llm' node. The prompt is rebuilt per call (settings may have
     changed) and every invocation is timed for the console metrics (F1)."""
     def llm_node(state: AgentState) -> dict:
         messages = [SystemMessage(content=prompt_provider())] + list(state["messages"])
         t0 = time.monotonic()
         try:
-            response = _llm_with_tools.invoke(messages)
+            response = bound_model.invoke(messages)
         except Exception as e:
             console_state.record_llm_call(kind, (time.monotonic() - t0) * 1000, False, None, str(e))
             raise
@@ -398,29 +448,31 @@ def _make_direct_llm_node(prompt_provider: Callable[[], str], kind: str):
     return llm_node
 
 
-def _tool_node(state: AgentState) -> dict:
-    """Execute every tool_call in the last AI message, append ToolMessages.
+def _make_tool_node(tool_registry: dict):
+    """Build a node that executes tools from one explicitly scoped registry.
 
     Errors are returned as "FAILED: ..." content (not raised), matching the
     convention hardware tools already use, so _is_tool_failed can detect them.
     """
-    last = state["messages"][-1]
-    results = []
-    for tc in getattr(last, "tool_calls", None) or []:
-        tool = _tools_by_name.get(tc["name"])
-        if tool is None:
-            content = f"FAILED: unknown tool '{tc['name']}'"
-        else:
-            try:
-                content = tool.invoke(tc.get("args") or {})
-            except Exception as e:
-                content = f"FAILED: {e}"
-        results.append(ToolMessage(
-            content="" if content is None else str(content),
-            tool_call_id=tc["id"],
-            name=tc["name"],
-        ))
-    return {"messages": results}
+    def tool_node(state: AgentState) -> dict:
+        last = state["messages"][-1]
+        results = []
+        for tc in getattr(last, "tool_calls", None) or []:
+            tool = tool_registry.get(tc["name"])
+            if tool is None:
+                content = f"FAILED: unknown tool '{tc['name']}'"
+            else:
+                try:
+                    content = tool.invoke(tc.get("args") or {})
+                except Exception as e:
+                    content = f"FAILED: {e}"
+            results.append(ToolMessage(
+                content="" if content is None else str(content),
+                tool_call_id=tc["id"],
+                name=tc["name"],
+            ))
+        return {"messages": results}
+    return tool_node
 
 
 def _route_after_llm(state: AgentState) -> str:
@@ -431,11 +483,18 @@ def _route_after_llm(state: AgentState) -> str:
     return END
 
 
-def _build_agent(prompt_provider: Callable[[], str], kind: str):
+def _build_agent(
+    prompt_provider: Callable[[], str],
+    kind: str,
+    selected_tools: list | None = None,
+):
     """Assemble and compile the state machine for one system prompt."""
+    selected_tools = all_tools if selected_tools is None else selected_tools
+    bound_model = llm.bind_tools(selected_tools)
+    tool_registry = {tool.name: tool for tool in selected_tools}
     graph = StateGraph(AgentState)
-    graph.add_node("llm", _make_llm_node(prompt_provider, kind))
-    graph.add_node("tools", _tool_node)
+    graph.add_node("llm", _make_llm_node(prompt_provider, kind, bound_model))
+    graph.add_node("tools", _make_tool_node(tool_registry))
     graph.add_edge(START, "llm")
     graph.add_conditional_edges("llm", _route_after_llm, {"tools": "tools", END: END})
     graph.add_edge("tools", "llm")
@@ -451,8 +510,43 @@ def _build_direct_agent(prompt_provider: Callable[[], str], kind: str):
     return graph.compile()
 
 
+def _build_movement_agent():
+    """Build a one-movement-only graph.
+
+    The planning call must select a tool.  The confirmation call deliberately
+    has no tools bound; otherwise ``tool_choice='required'`` would force a
+    second physical movement after the first one completed.
+    """
+    required_movement_model = llm.bind_tools(
+        _movement_tools,
+        tool_choice="required",
+    )
+    movement_registry = {tool.name: tool for tool in _movement_tools}
+
+    graph = StateGraph(AgentState)
+    graph.add_node(
+        "llm",
+        _make_llm_node(
+            _movement_prompt,
+            "chat_movement_plan",
+            required_movement_model,
+        ),
+    )
+    graph.add_node("tools", _make_tool_node(movement_registry))
+    graph.add_node(
+        "respond",
+        _make_direct_llm_node(_movement_prompt, "chat_movement_response"),
+    )
+    graph.add_edge(START, "llm")
+    graph.add_conditional_edges("llm", _route_after_llm, {"tools": "tools", END: END})
+    graph.add_edge("tools", "respond")
+    graph.add_edge("respond", END)
+    return graph.compile()
+
+
 agent = _build_agent(_sensor_prompt, "sensor")
 chat_agent = _build_agent(_chat_prompt, "chat")
+movement_agent = _build_movement_agent()
 direct_chat_agent = _build_direct_agent(_chat_prompt, "chat")
 
 # ── Token Management: Chat History Truncator ───────────────────────────────
@@ -470,11 +564,11 @@ import re
 
 _ROBOT_ACTION_RE = re.compile(
     r"(?:"
-    r"向前走|前进|后退|倒退|左转|右转|停下|紧急停止|"
+    r"向前走|前进|后退|倒退|左转|右转|转身|转一圈|原地转圈|停下|紧急停止|"
     r"设置表情|换个表情|开心点|笑一个|打个招呼|"
     r"提醒我|鼓励我|给我加油|用机器人说|朗读|"
-    r"\b(?:move|go)\s+(?:forward|back(?:ward)?)\b|"
-    r"\bturn\s+(?:left|right)\b|\b(?:emergency\s+)?stop\b|"
+    r"\b(?:move|go)\s+(?:forwards?|back(?:wards?)?)\b|"
+    r"\bturn\s+(?:left|right|around)\b|\bspin\s+around\b|\b(?:emergency\s+)?stop\b|"
     r"\bset\s+(?:the\s+)?expression\b|\b(?:say|speak|greet|remind|encourage)\b"
     r")",
     flags=re.IGNORECASE,
@@ -484,6 +578,96 @@ _ROBOT_ACTION_RE = re.compile(
 def _is_robot_action_request(text: str) -> bool:
     """Return whether chat text explicitly requests a physical robot action."""
     return bool(_ROBOT_ACTION_RE.search(text))
+
+
+_MOVEMENT_REQUEST_RE = re.compile(
+    r"向前走|前进|后退|倒退|左转|右转|转身|转一圈|原地转圈|停下|停止|紧急停止|"
+    r"\b(?:move|go)\s+(?:forwards?|back(?:wards?)?)\b|\bback\s+up\b|"
+    r"\bturn\s+(?:left|right|around)\b|\bspin\s+around\b|"
+    r"\b(?:emergency\s+)?(?:stop|halt)\b",
+    flags=re.IGNORECASE,
+)
+
+def _is_movement_request(text: str) -> bool:
+    """Detect whether an utterance clearly asks for physical movement."""
+    return bool(_MOVEMENT_REQUEST_RE.search(text))
+
+
+def _movement_retry_messages(messages: list, first_action: dict) -> list:
+    """Ask the LLM to correct a narrated movement that called no motor tool."""
+    return list(messages) + [
+        (
+            "system",
+            "The latest user message clearly requests physical robot movement, "
+            f"but your previous choice was {first_action.get('tool', 'no tool')}. "
+            "Interpret the user's natural wording and call the single most "
+            "appropriate movement tool now. Do not call robot_speak or merely "
+            "describe the movement. The system will speak your final response "
+            "automatically after the movement tool finishes.",
+        )
+    ]
+
+
+def _execute_clear_movement_fallback(text: str) -> dict | None:
+    """Execute an unambiguous basic motion after both LLM attempts fail.
+
+    This is deliberately a last-resort reliability and safety layer, not the
+    primary language interpreter. Negated or ambiguous phrases fail closed.
+    """
+    normalized = text.strip().lower()
+    if re.search(r"\b(?:don't|do not|not to|never)\b|不要|别(?:动|走|转)", normalized):
+        return None
+
+    tool_name: str | None = None
+    args: dict = {}
+    speak_text = ""
+
+    if re.search(r"\bemergency\s+stop\b|紧急停止", normalized):
+        tool_name, speak_text = "emergency_stop", "Emergency stop activated."
+    elif re.search(r"\b(?:stop|halt)\b|停下|停止", normalized):
+        tool_name, speak_text = "stop_robot", "Stopped."
+    elif re.search(r"\b(?:turn|spin)\s+around\b|转身|转一圈|原地转圈", normalized):
+        direction = "right" if re.search(r"\b(?:right|clockwise)\b|顺时针", normalized) else "left"
+        tool_name = "turn_around"
+        args = {"direction": direction, "duration": 2.0, "speed": 0.7}
+        speak_text = "Turning around now."
+    elif re.search(r"\bturn\s+left\b|左转", normalized):
+        tool_name = "turn_left"
+        args = {"duration": 1.0, "speed": 0.5}
+        speak_text = "Turning left now."
+    elif re.search(r"\bturn\s+right\b|右转", normalized):
+        tool_name = "turn_right"
+        args = {"duration": 1.0, "speed": 0.5}
+        speak_text = "Turning right now."
+    elif re.search(r"\b(?:move|go)\s+back(?:wards?)?\b|\bback\s+up\b|后退|倒退", normalized):
+        tool_name = "move_backward"
+        args = {"duration": 2.0, "speed": 0.8}
+        speak_text = "Moving backward now."
+    elif re.search(r"\b(?:move|go)\s+forwards?\b|向前走|前进", normalized):
+        tool_name = "move_forward"
+        args = {"duration": 2.0, "speed": 0.8}
+        speak_text = "Moving forward now."
+
+    if tool_name is None:
+        return None
+
+    try:
+        result = str(_tools_by_name[tool_name].invoke(args))
+    except Exception as exc:
+        result = f"FAILED: {exc}"
+
+    failed = result.startswith("FAILED:")
+    return {
+        "tool": tool_name,
+        "args": args,
+        "result": result,
+        "speak_text": (
+            "I understood the movement request, but the movement system is unavailable."
+            if failed else speak_text
+        ),
+        "dialogue_ended": True,
+        "path": ["llm", "movement_retry_failed", "clear_command_fallback", tool_name],
+    }
 
 # ── Internal Utility Functions ──────────────────────────────────────────────
 
@@ -813,6 +997,37 @@ def run_chat(text: str, history: list[dict], sensor_state: dict | None = None) -
     # The system prompt guarantees exactly one tool call per user turn.
     target_agent = chat_agent
     action = _call_with_timeout(target_agent, messages, max_retries=1)
+
+    # Let the LLM interpret language first. If it only narrates a clear
+    # movement request, give it one constrained correction turn instead of
+    # silently pretending the robot moved.
+    if _is_movement_request(text) and action.get("tool") not in _MOVEMENT_TOOL_NAMES:
+        logger.warning(
+            "[Agent] Movement request selected non-movement tool %s; retrying",
+            action.get("tool", "noop"),
+        )
+        retry_action = _call_with_timeout(
+            movement_agent,
+            _movement_retry_messages(messages, action),
+            max_retries=0,
+        )
+        if retry_action.get("tool") in _MOVEMENT_TOOL_NAMES:
+            action = retry_action
+        else:
+            logger.error(
+                "[Agent] Movement retry still selected %s: result=%s; trying clear-command fallback",
+                retry_action.get("tool", "noop"),
+                retry_action.get("result", ""),
+            )
+            fallback_action = _execute_clear_movement_fallback(text)
+            action = fallback_action or {
+                "tool": "noop",
+                "args": {},
+                "result": "FAILED: the model did not select a movement tool",
+                "speak_text": "I understood the movement request, but couldn't execute it.",
+                "dialogue_ended": True,
+                "path": ["llm", "movement_validation_failed"],
+            }
 
     # Build updated history
     updated = history + [

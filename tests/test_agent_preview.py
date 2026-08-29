@@ -8,6 +8,98 @@ os.environ.setdefault("OPENAI_API_KEY", "test-key-not-real")
 from pc import agent
 
 
+def test_turn_around_phrases_are_robot_actions():
+    assert agent._is_robot_action_request("Turn around again.")
+    assert agent._is_robot_action_request("Spin around clockwise.")
+    assert agent._is_robot_action_request("原地转圈")
+
+
+def test_llm_gets_one_retry_when_it_only_narrates_movement(monkeypatch):
+    calls = []
+
+    def fake_call(target, messages, max_retries):
+        calls.append((target, messages, max_retries))
+        if len(calls) == 1:
+            return {
+                "tool": "robot_speak",
+                "args": {"text": "Moving backward now."},
+                "result": "Moving backward now.",
+                "speak_text": "Moving backward now.",
+            }
+        return {
+            "tool": "move_backward",
+            "args": {"duration": 2.0, "speed": 0.8},
+            "result": "moving backward for 2.0s",
+            "speak_text": "Moving backward now.",
+            "path": ["llm", "move_backward", "llm"],
+        }
+
+    monkeypatch.setattr(agent, "_call_with_timeout", fake_call)
+
+    action, history = agent.run_chat("Can you move backwards?", [])
+
+    assert len(calls) == 2
+    assert calls[0][0] is agent.chat_agent
+    assert calls[1][0] is agent.movement_agent
+    assert calls[1][2] == 0
+    assert "call the single most appropriate movement tool" in calls[1][1][-1][1]
+    assert action["tool"] == "move_backward"
+    assert history[-1]["action"] == action
+
+
+def test_llm_movement_tool_is_accepted_without_retry(monkeypatch):
+    calls = []
+    expected = {
+        "tool": "turn_around",
+        "args": {"direction": "right", "duration": 2.0, "speed": 0.7},
+        "result": "turning around right for 2.0s",
+        "speak_text": "Turning around now.",
+    }
+
+    def fake_call(*_args, **_kwargs):
+        calls.append(True)
+        return expected
+
+    monkeypatch.setattr(agent, "_call_with_timeout", fake_call)
+
+    action, _ = agent.run_chat("Could you spin around clockwise?", [])
+
+    assert calls == [True]
+    assert action == expected
+
+
+def test_clear_movement_falls_back_after_both_llm_attempts(monkeypatch):
+    calls = []
+    executed = []
+
+    def fake_call(*_args, **_kwargs):
+        calls.append(True)
+        return {"tool": "noop", "args": {}, "result": "no tool selected"}
+
+    def execute_turn(args):
+        executed.append(args)
+        return "turning left for 1.0s"
+
+    monkeypatch.setattr(agent, "_call_with_timeout", fake_call)
+    monkeypatch.setitem(
+        agent._tools_by_name,
+        "turn_left",
+        SimpleNamespace(invoke=execute_turn),
+    )
+
+    action, _ = agent.run_chat("Tommy, can you turn left?", [])
+
+    assert calls == [True, True]
+    assert executed == [{"duration": 1.0, "speed": 0.8}]
+    assert action["tool"] == "turn_left"
+    assert action["speak_text"] == "Turning left now."
+    assert "clear_command_fallback" in action["path"]
+
+
+def test_clear_movement_fallback_rejects_negated_request():
+    assert agent._execute_clear_movement_fallback("Please don't move forward") is None
+
+
 def test_preview_extracts_first_tool_call_without_execution(monkeypatch):
     calls = []
 

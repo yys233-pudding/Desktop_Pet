@@ -12,6 +12,7 @@ Migration notes (2026-06-07):
 
 import os
 import sys
+from typing import Literal
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import requests
@@ -159,7 +160,7 @@ def set_expression(type: ExpressionName) -> str:
 
 
 @tool
-def move_forward(duration: float, speed: float) -> str:
+def move_forward(duration: float = 2.0, speed: float = 0.8) -> str:
     """Move the robot forward on the desk.
 
     WHEN TO USE:
@@ -168,7 +169,7 @@ def move_forward(duration: float, speed: float) -> str:
 
     PARAMETERS:
     - duration: how long to move, in seconds. Default 2.0.
-    - speed: movement speed, 0.0 (slowest) to 1.0 (fastest). Default 0.5.
+    - speed: movement speed, 0.0 (slowest) to 1.0 (fastest). Default 0.8.
     """
     if not console_state.is_move_enabled():
         return "FAILED: movement disabled by privacy switch"
@@ -178,16 +179,16 @@ def move_forward(duration: float, speed: float) -> str:
 
 
 @tool
-def move_backward(duration: float, speed: float) -> str:
+def move_backward(duration: float = 2.0, speed: float = 0.8) -> str:
     """Move the robot backward on the desk.
 
     WHEN TO USE:
-    - User says "后退", "go back", "move backward", "back up".
+    - User says "后退", "go back", "move backward(s)", "back up".
     - Voice command explicitly requests backward movement.
 
     PARAMETERS:
     - duration: how long to move, in seconds. Default 2.0.
-    - speed: movement speed, 0.0 (slowest) to 1.0 (fastest). Default 0.5.
+    - speed: movement speed, 0.0 (slowest) to 1.0 (fastest). Default 0.8.
     """
     if not console_state.is_move_enabled():
         return "FAILED: movement disabled by privacy switch"
@@ -197,7 +198,7 @@ def move_backward(duration: float, speed: float) -> str:
 
 
 @tool
-def turn_left(duration: float, speed: float) -> str:
+def turn_left(duration: float = 1.0, speed: float = 0.8) -> str:
     """Turn the robot left (rotate counterclockwise).
 
     WHEN TO USE:
@@ -206,7 +207,7 @@ def turn_left(duration: float, speed: float) -> str:
 
     PARAMETERS:
     - duration: how long to turn, in seconds. Default 1.0.
-    - speed: turn speed, 0.0 (slowest) to 1.0 (fastest). Default 0.5.
+    - speed: turn speed, 0.0 (slowest) to 1.0 (fastest). Default 0.8.
     """
     if not console_state.is_move_enabled():
         return "FAILED: movement disabled by privacy switch"
@@ -216,7 +217,7 @@ def turn_left(duration: float, speed: float) -> str:
 
 
 @tool
-def turn_right(duration: float, speed: float) -> str:
+def turn_right(duration: float = 1.0, speed: float = 0.8) -> str:
     """Turn the robot right (rotate clockwise).
 
     WHEN TO USE:
@@ -225,13 +226,45 @@ def turn_right(duration: float, speed: float) -> str:
 
     PARAMETERS:
     - duration: how long to turn, in seconds. Default 1.0.
-    - speed: turn speed, 0.0 (slowest) to 1.0 (fastest). Default 0.5.
+    - speed: turn speed, 0.0 (slowest) to 1.0 (fastest). Default 0.8.
     """
     if not console_state.is_move_enabled():
         return "FAILED: movement disabled by privacy switch"
     duration, speed = _clamp_move(duration, speed)
     ok, msg = _post("/move", {"direction": "right", "duration": duration, "speed": speed})
     return f"turning right for {duration}s" if ok else f"FAILED: {msg}"
+
+
+@tool
+def turn_around(
+    direction: Literal["left", "right"] = "left",
+    duration: float = 2.0,
+    speed: float = 0.5,
+) -> str:
+    """Turn the robot around in place using the existing left/right motion API.
+
+    WHEN TO USE:
+    - User says "转身", "转一圈", "原地转圈", "turn around", or "spin around".
+    - If the user does not specify clockwise/right, default to turning left.
+
+    PARAMETERS:
+    - direction: turn direction, either "left" or "right". Default "left".
+    - duration: how long to rotate, in seconds. Default 2.0. Without wheel
+      encoders this is time-based and must be calibrated on the real robot.
+    - speed: turn speed, 0.0 (slowest) to 1.0 (fastest). Default 0.5.
+    """
+    if not console_state.is_move_enabled():
+        return "FAILED: movement disabled by privacy switch"
+    duration, speed = _clamp_move(duration, speed)
+    ok, msg = _post(
+        "/move",
+        {"direction": direction, "duration": duration, "speed": speed},
+    )
+    return (
+        f"turning around {direction} for {duration}s"
+        if ok
+        else f"FAILED: {msg}"
+    )
 
 
 @tool
@@ -309,7 +342,7 @@ def comfort_user(emotion: str) -> str:
 all_tools = [
     play_voice, robot_speak, noop,
     set_expression,
-    move_forward, move_backward, turn_left, turn_right,
+    move_forward, move_backward, turn_left, turn_right, turn_around,
     stop_robot, emergency_stop,
     warn_user, comfort_user,
 ]

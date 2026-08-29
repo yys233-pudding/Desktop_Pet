@@ -717,7 +717,13 @@ async def voice_command(request: Request):
             _chat_history[:] = updated_history
             _save_chat_history(updated_history)
 
-        logger.info("[Server] Chat reply: %s", action.get("result", ""))
+        logger.info(
+            "[Server] Chat action: tool=%s args=%s result=%s path=%s",
+            action.get("tool", "noop"),
+            action.get("args", {}),
+            action.get("result", ""),
+            action.get("path", []),
+        )
     except Exception as e:
         logger.error("[Server] Chat execution failed: %s", e, exc_info=True)
         action = {"tool": "noop", "args": {}, "result": f"error: {e}"}

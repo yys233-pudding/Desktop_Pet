@@ -132,12 +132,71 @@ def test_move_gate_blocks_movement_but_never_the_stops(monkeypatch):
     assert tools.turn_left.invoke({"duration": 1, "speed": 0.5}).startswith(
         "FAILED: movement disabled"
     )
+    assert tools.turn_around.invoke({}).startswith(
+        "FAILED: movement disabled"
+    )
     # Safety tools are unconditional
     assert tools.emergency_stop.invoke({}) == "emergency stop executed"
     assert tools.stop_robot.invoke({}) == "stopped"
 
     cs.update_settings({"move_enabled": True})
     assert tools.move_forward.invoke({"duration": 1, "speed": 0.5}) == "moving forward for 1.0s"
+
+
+def test_turn_around_uses_safe_defaults(monkeypatch):
+    sent = {}
+
+    def fake_post(url, json, **kwargs):
+        sent["url"] = url
+        sent["json"] = json
+        return _OkResponse()
+
+    monkeypatch.setattr(tools.requests, "post", fake_post)
+    cs.update_settings({"move_enabled": True})
+
+    assert tools.turn_around.invoke({}) == "turning around left for 2.0s"
+    assert sent["url"].endswith("/move")
+    assert sent["json"] == {
+        "direction": "left",
+        "duration": 2.0,
+        "speed": 0.5,
+    }
+
+
+def test_forward_uses_consistent_voice_defaults(monkeypatch):
+    sent = {}
+
+    def fake_post(url, json, **kwargs):
+        sent["json"] = json
+        return _OkResponse()
+
+    monkeypatch.setattr(tools.requests, "post", fake_post)
+    cs.update_settings({"move_enabled": True})
+
+    assert tools.move_forward.invoke({}) == "moving forward for 2.0s"
+    assert sent["json"] == {
+        "direction": "forward",
+        "duration": 2.0,
+        "speed": 0.8,
+    }
+
+
+def test_left_and_right_use_consistent_turn_defaults(monkeypatch):
+    sent = []
+
+    def fake_post(url, json, **kwargs):
+        sent.append(json)
+        return _OkResponse()
+
+    monkeypatch.setattr(tools.requests, "post", fake_post)
+    cs.update_settings({"move_enabled": True})
+
+    assert tools.turn_left.invoke({}) == "turning left for 1.0s"
+    assert tools.turn_right.invoke({}) == "turning right for 1.0s"
+    assert sent == [
+        {"direction": "left", "duration": 1.0, "speed": 0.8},
+        {"direction": "right", "duration": 1.0, "speed": 0.8},
+    ]
 
 
 # ── C2: Do Not Disturb ──────────────────────────────────────────────────────
