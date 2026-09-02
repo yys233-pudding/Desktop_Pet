@@ -186,4 +186,4 @@ def espeak_command(
     language = normalize_language(language) or "en"
     espeak_voice = profile.espeak_voice.get(language, "en-us")
     # -v → language voice (en-us / cmn) · -s → words per minute · -p → pitch (0-99) · -a → volume (0-200)
-    return ["espeak-ng", "-v", espeak_voice, "-s", str(speed), "-p", str(profile.espeak_pitch), "-a", "190", text]
+    return ["espeak-ng", "-v", espeak_voice, "-s", str(speed), "-p", str(profile.espeak_pitch), "-a", "150", text]
