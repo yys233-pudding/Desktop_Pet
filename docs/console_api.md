@@ -181,14 +181,17 @@ integrators need:
 - Single file, no external requests (CSS/JS/icons inline; charts are hand-written
   SVG); dark dashboard style suited to projection; English UI.
 - Top bar: pet name + Pi/PC/LLM online indicators + DND badge + secret status.
-- Tabs: **Overview** (A1 status cards + latest decision) / **Decisions** (A2, suppressed
-  entries greyed out) / **Chat** (B6 input + A3 history/clear/export) / **Control**
-  (B2 big emergency stop, B3 D-pad + speed slider, B4 six expression buttons, B5
-  read-aloud + 12 presets) / **Settings** (B1 three switches, C1 threshold sliders +
-  cooldown, C2 DND window + snooze one hour, C3 persona radio + pet name, B8 voice/rate)
-  / **Data** (D1 usage charts, A5 emotion curve, D2 response rate, F1 metrics, D3
-  daily/weekly report button + read-aloud, D4 export) / **Demo** (E1 injection panel,
-  E3 one-click demo script, E2 state-machine view) / **System** (A6 health check, A7 logs).
+- Six pages (the shipped layout; the original plan's eight tabs were merged into the
+  diary home page): **Diary** (home: the decision stream as a first-person diary with
+  the raw tool call as a footnote, suppressed entries greyed out — A1/A2; the sitting
+  ring; text chat sharing memory with voice chat plus history/clear/export — B6/A3; the
+  three privacy switches — B1; read-aloud with the 12 presets — B5) / **Data** (D1
+  usage charts, A5 emotion curve, D2 response rate, F1 metrics, D3 daily/weekly report
+  + read-aloud, D4 export) / **Remote** (B2 emergency stop, B3 D-pad + speed/duration,
+  B4 six expression buttons, read-aloud box) / **Settings** (C1 threshold sliders +
+  cooldown, C2 DND window + snooze one hour, C3 persona + pet name, B8 voice/rate) /
+  **Demo** (E1 injection panel with four scenes, E3 one-click demo script, E2
+  state-machine view) / **System** (A6 health check, A7 logs).
 - Polling: endpoints of the visible tab every 2 s (state/decisions), data charts every
   10 s, logs every 5 s; paused while the page is hidden.
 - E2: draw the START→llm⇄tools→END topology in SVG and highlight the actual path

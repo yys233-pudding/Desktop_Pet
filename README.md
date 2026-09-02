@@ -36,7 +36,6 @@ Sensor data (emotion / screen time / edge detection)
 │                ├── pc/vision/emotion_detector.py (DeepFace camera loop)           │
 │                └── pc/vision/vision_adapter.py (snapshot → /vision/upload)        │
 │                                                                                   │
-│  voice_loop.py  (standalone voice mode, optional)                                 │
 └──────────────────────┬────────────────────────────────────────────────────────────┘
                        │ HTTP (with X-Pet-Secret auth)
                        ▼
@@ -77,7 +76,6 @@ Sensor data (emotion / screen time / edge detection)
 |------|---------|
 | [voice/stt.py](voice/stt.py) | **Speech-to-Text (Whisper).** Supports 3 recording modes: manual (Enter key), VAD (auto-detect voice via energy threshold), fixed duration. Uses OpenAI Whisper local inference (default: `base` model, ~140MB). |
 | [voice/tts.py](voice/tts.py) | **Text-to-Speech.** Hybrid strategy: primary = `edge-tts` (Microsoft Azure cloud, good Chinese quality), fallback = `pyttsx3` (offline). Supports tone settings (normal/friendly/warning). Cross-platform playback (macOS/Windows/Linux). |
-| [voice/pet_speaker.py](voice/pet_speaker.py) | **Pet voice output (legacy hybrid).** Two paths: (1) `play_library(key)` — plays pre-generated WAV files on Pi via SSH (rocky voice, instant), (2) `rocky_speak(text)` — real-time rocky-tts generation on Mac, SCP to Pi, Bluetooth playback. Used for the rocky voice character. |
 
 #### 4. Communication — `comm/`
 
@@ -99,7 +97,6 @@ Sensor data (emotion / screen time / edge detection)
 |------|---------|
 | [test_pi_voice.py](test_pi_voice.py) | **Pi voice test script.** Sends HTTP requests from PC to Pi's `/speak` endpoint to verify TTS works. Tests normal/friendly/warning tones. |
 | [tests/test_pi_server.py](tests/test_pi_server.py) | **Pi server unit tests.** Uses FastAPI TestClient to test all Pi endpoints (health, speak, move, stop, expression, warn, comfort). Skips TTS test if espeak-ng not installed. |
-| [voice_loop.py](voice_loop.py) | **PC standalone voice mode.** Alternative to the embedded voice loop in `pc/server.py`. Can run independently, communicates with server via HTTP (`POST /voice`). Supports manual and VAD modes. |
 
 ---
 
@@ -131,7 +128,7 @@ pipeline.
 #### Flow B: Voice Chat (user speaks to robot)
 
 ```
-1. voice_loop.py (embedded in server startup OR standalone)
+1. pi/voice_loop.py on the Raspberry Pi records the utterance (VAD) and posts it to the PC (see Flow C)
    → voice/stt.py: VAD detects speech → records → Whisper STT → text
 2. text → pc/agent.py: run_chat(text, history, state)
    → chat_agent with memory (conversation history)
@@ -271,7 +268,7 @@ source venv/bin/activate
 pip install -r requirements.txt
 ```
 
-This installs: `langgraph`, `langchain-openai`, `openai`, `anthropic`, `fastapi`, `uvicorn`, `edge-tts`, `pyttsx3`, `openai-whisper`, `sounddevice`, `soundfile`, `numpy`, `requests`, `python-dotenv`, `tenacity`, `pytest`.
+This installs: `langgraph`, `langchain-openai`, `openai`, `fastapi`, `uvicorn`, `edge-tts`, `pyttsx3`, `openai-whisper`, `sounddevice`, `soundfile`, `numpy`, `requests`, `python-dotenv`, `pytest`.
 
 ##### macOS FFmpeg dependency (PC speech recognition)
 
@@ -489,8 +486,6 @@ python test_pi_voice.py
 # Test PC STT standalone
 python voice/stt.py vad
 
-# Test standalone voice loop
-python voice_loop.py --vad
 ```
 
 #### Running Tests
@@ -506,7 +501,6 @@ pytest tests/ -v
 ```
 LLM-Pet-Test/
 ├── start_pc.py                 # PC one-click launcher
-├── voice_loop.py               # PC standalone voice mode
 ├── test_pi_voice.py            # Pi TTS test script
 ├── requirements.txt            # PC Python dependencies
 ├── .env                        # API keys (not in git)
@@ -523,7 +517,7 @@ LLM-Pet-Test/
 │   ├── __init__.py
 │   ├── stt.py                  # Whisper STT
 │   ├── tts.py                  # edge-tts / pyttsx3 TTS
-│   └── pet_speaker.py          # Rocky voice (legacy)
+│   └── profiles.py             # voice profiles (rocky / baymax)
 │
 ├── comm/                       # Shared utilities
 │   ├── __init__.py
@@ -592,7 +586,6 @@ LLM-Pet-Test/
 │                ├── pc/vision/emotion_detector.py（DeepFace 摄像头循环）           │
 │                └── pc/vision/vision_adapter.py（快照 → /vision/upload）           │
 │                                                                                   │
-│  voice_loop.py  （独立语音模式，可选）                                            │
 └──────────────────────┬────────────────────────────────────────────────────────────┘
                        │ HTTP（带 X-Pet-Secret 认证）
                        ▼
@@ -633,7 +626,6 @@ LLM-Pet-Test/
 |------|------|
 | [voice/stt.py](voice/stt.py) | **语音转文字（Whisper）。** 支持 3 种录音模式：手动（回车控制）、VAD（基于能量阈值自动检测语音）、固定时长。使用 OpenAI Whisper 本地推理（默认 `base` 模型，约 140MB）。 |
 | [voice/tts.py](voice/tts.py) | **文字转语音。** 混合策略：优先 `edge-tts`（微软 Azure 云端合成，中文效果好），降级到 `pyttsx3`（离线）。支持语气设置（普通/友好/警告）。跨平台播放（macOS/Windows/Linux）。 |
-| [voice/pet_speaker.py](voice/pet_speaker.py) | **桌宠语音输出（rocky 音色）。** 两条路径：(1) `play_library(key)` 通过 SSH 播放 Pi 上预生成的 WAV 文件（rocky 音色，秒播），(2) `rocky_speak(text)` 在 Mac 上用 rocky-tts 实时生成，SCP 传到 Pi 蓝牙播放。 |
 
 #### 4. 通信模块 — `comm/`
 
@@ -655,7 +647,6 @@ LLM-Pet-Test/
 |------|------|
 | [test_pi_voice.py](test_pi_voice.py) | **Pi 语音测试脚本。** 从 PC 发送 HTTP 请求到 Pi 的 `/speak` 端点，验证 TTS 是否正常工作。测试普通/友好/警告三种语气。 |
 | [tests/test_pi_server.py](tests/test_pi_server.py) | **Pi 服务器单元测试。** 使用 FastAPI TestClient 测试所有 Pi 端点（健康检查、语音、移动、停止、表情、警告、安抚）。未安装 espeak-ng 时跳过 TTS 测试。 |
-| [voice_loop.py](voice_loop.py) | **PC 独立语音模式。** `pc/server.py` 内嵌语音循环的替代方案。可独立运行，通过 HTTP（`POST /voice`）与服务器通信。支持手动和 VAD 模式。 |
 
 ---
 
@@ -685,7 +676,7 @@ LLM-Pet-Test/
 #### 流程 B：语音聊天（用户对机器人说话）
 
 ```
-1. voice_loop.py（服务器内嵌启动 或 独立运行）
+1. 树莓派上的 pi/voice_loop.py 录音（VAD）并上传到 PC（见流程 C）
    → voice/stt.py: VAD 检测语音 → 录音 → Whisper STT → 文字
 2. 文字 → pc/agent.py: run_chat(text, history, state)
    → chat_agent 带记忆（对话历史）
@@ -825,7 +816,7 @@ source venv/bin/activate
 pip install -r requirements.txt
 ```
 
-将安装以下包：`langgraph`、`langchain-openai`、`openai`、`anthropic`、`fastapi`、`uvicorn`、`edge-tts`、`pyttsx3`、`openai-whisper`、`sounddevice`、`soundfile`、`numpy`、`requests`、`python-dotenv`、`tenacity`、`pytest`。
+将安装以下包：`langgraph`、`langchain-openai`、`openai`、`fastapi`、`uvicorn`、`edge-tts`、`pyttsx3`、`openai-whisper`、`sounddevice`、`soundfile`、`numpy`、`requests`、`python-dotenv`、`pytest`。
 
 ##### macOS FFmpeg 依赖（PC 语音识别）
 
@@ -1007,8 +998,6 @@ python test_pi_voice.py
 # 测试 PC 端 STT
 python voice/stt.py vad
 
-# 测试独立语音循环
-python voice_loop.py --vad
 ```
 
 #### 运行测试
@@ -1024,7 +1013,6 @@ pytest tests/ -v
 ```
 LLM-Pet-Test/
 ├── start_pc.py                 # PC 一键启动脚本
-├── voice_loop.py               # PC 独立语音模式
 ├── test_pi_voice.py            # Pi TTS 测试脚本
 ├── requirements.txt            # PC Python 依赖
 ├── .env                        # API 密钥（不在 Git 中）
@@ -1041,7 +1029,7 @@ LLM-Pet-Test/
 │   ├── __init__.py
 │   ├── stt.py                  # Whisper 语音识别
 │   ├── tts.py                  # edge-tts / pyttsx3 语音合成
-│   └── pet_speaker.py          # Rocky 音色语音（旧版）
+│   └── profiles.py             # 音色配置（rocky / baymax）
 │
 ├── comm/                       # 共享工具
 │   ├── __init__.py
