@@ -48,6 +48,10 @@ VOICE_INPUT_DEVICE = os.getenv("VOICE_INPUT_DEVICE", "").strip()
 # Pause recording during TTS playback to prevent echo
 _tts_playing = threading.Event()
 
+# Console-selected TTS voice/rate, refreshed from every /voice reply so the
+# short acknowledgements ("Yes?") use the same voice as the replies.
+_last_tts: dict = {}
+
 
 def wait_for_service(url: str, label: str) -> None:
     """Keep waiting for service to become available, don't exit on a single timeout."""
@@ -279,9 +283,13 @@ def chat(text: str) -> dict:
             speak_text = data.get("speak_text", "")
             if not speak_text:
                 speak_text = data.get("action", {}).get("result", "")
+            tts = data.get("tts") or {}
+            _last_tts.clear()
+            _last_tts.update(tts)
             return {
                 "reply": speak_text,
                 "dialogue_ended": bool(data.get("dialogue_ended", True)),
+                "tts": tts,
             }
         print(f"  ❌ Chat error HTTP {resp.status_code}: {resp.text[:100]}")
         return {}
@@ -290,13 +298,22 @@ def chat(text: str) -> dict:
         return {}
 
 
-def speak(text: str) -> bool:
-    """Call Pi local /speak endpoint to play voice. Pause recording during playback to prevent echo."""
+def speak(text: str, tts: "dict | None" = None) -> bool:
+    """Call Pi local /speak endpoint to play voice. Pause recording during playback to prevent echo.
+
+    ``tts`` carries the console's voice/rate preference (from the /voice reply);
+    when omitted the last received preference is reused.
+    """
+    payload = {"text": text, "tone": "friendly"}
+    prefs = _last_tts if tts is None else tts
+    for key in ("voice", "rate"):
+        if prefs.get(key):
+            payload[key] = prefs[key]
     _tts_playing.set()  # Pause recording
     try:
         resp = requests.post(
             SPEAK_URL,
-            json={"text": text, "tone": "friendly"},
+            json=payload,
             headers=get_secret_headers(),
             timeout=30,
         )
@@ -391,9 +408,9 @@ def main():
             reply = str(result.get("reply", ""))
             print(f"  💬 Pip: {reply}")
 
-            # 4. Play
+            # 4. Play (with the console's voice/rate, if any)
             if reply:
-                speak(reply)
+                speak(reply, result.get("tts"))
 
             dialogue_active = not bool(result.get("dialogue_ended", True))
             if dialogue_active:

@@ -40,10 +40,30 @@ logger = logging.getLogger(__name__)
 # Whisper model size (adjustable via environment variable)
 # tiny=39MB fastest | base=140MB recommended | small=460MB more accurate
 WHISPER_MODEL = os.getenv("WHISPER_MODEL", "base")
-STT_LANGUAGE = os.getenv("STT_LANGUAGE", "en").strip().lower() or "en"
-STT_INITIAL_PROMPT = os.getenv("STT_INITIAL_PROMPT", "").strip() or (
-    f"English speech. The desktop pet's name is {WAKE_PREFIX}."
-)
+
+# Language policy.
+#   "en" / "zh"  force one language (what the team used while accuracy was poor)
+#   "auto"       detect the language of each utterance, but only among
+#                STT_LANGUAGES, so a one-second clip can never be mis-detected
+#                as some unrelated language and come back as garbage.
+STT_LANGUAGE = os.getenv("STT_LANGUAGE", "auto").strip().lower() or "auto"
+STT_LANGUAGES = tuple(
+    code.strip().lower()
+    for code in os.getenv("STT_LANGUAGES", "en,zh").split(",")
+    if code.strip()
+) or ("en", "zh")
+
+# Beam-search width. 5 is what the whisper CLI uses by default and is clearly
+# more accurate than greedy decoding on short far-field commands; 0/1 = greedy.
+STT_BEAM_SIZE = max(0, int(os.getenv("STT_BEAM_SIZE", "5") or 0))
+
+# An explicit STT_INITIAL_PROMPT always wins; otherwise a short prompt in the
+# language being decoded biases Whisper toward the pet's name and command words.
+STT_INITIAL_PROMPT = os.getenv("STT_INITIAL_PROMPT", "").strip()
+_DEFAULT_PROMPTS = {
+    "en": f"The desktop pet's name is {WAKE_PREFIX}.",
+    "zh": f"桌面宠物的名字是 {WAKE_PREFIX}。",
+}
 
 # ── VAD Configuration (fine-tunable via environment variables) ──────────────
 # Volume threshold: above this value is considered "speaking" (RMS energy value, float32 range 0~1)
@@ -56,6 +76,62 @@ VAD_PRE_SPEECH_BUFFER = float(os.getenv("VAD_PRE_SPEECH_BUFFER", "0.5"))
 VAD_MAX_DURATION = float(os.getenv("VAD_MAX_DURATION", "30.0"))
 
 _whisper_model = None   # Lazy loaded, model loaded on first call
+
+
+def _pick_language(probs: dict, allowed=None) -> str:
+    """Return the most probable language among ``allowed`` (never outside it)."""
+    allowed = tuple(allowed or STT_LANGUAGES)
+    scores = {code: float(probs.get(code, 0.0)) for code in allowed}
+    return max(scores, key=scores.get)
+
+
+def detect_language(model, audio_path: str, allowed=None) -> str:
+    """Whisper language detection restricted to the allowed language codes."""
+    import whisper
+
+    audio = whisper.pad_or_trim(whisper.load_audio(audio_path))
+    n_mels = getattr(getattr(model, "dims", None), "n_mels", 80)
+    mel = whisper.log_mel_spectrogram(audio, n_mels=n_mels).to(model.device)
+    _, probs = model.detect_language(mel)
+    return _pick_language(probs, allowed)
+
+
+def resolve_language(model, audio_path: str, requested: str | None = None) -> str | None:
+    """Turn the configured policy into a concrete language code for one clip.
+
+    Returns None only if detection itself failed, in which case Whisper's own
+    unrestricted detection is the fallback.
+    """
+    requested = (requested if requested is not None else STT_LANGUAGE).strip().lower()
+    if requested not in ("", "auto"):
+        return requested
+    try:
+        return detect_language(model, audio_path)
+    except Exception as exc:  # noqa: BLE001 - detection must never break STT
+        logger.warning("[STT] language detection failed (%s); letting Whisper decide", exc)
+        return None
+
+
+def initial_prompt_for(language: str | None) -> str:
+    """The initial prompt for one clip: explicit env value, else per-language default."""
+    if STT_INITIAL_PROMPT:
+        return STT_INITIAL_PROMPT
+    return _DEFAULT_PROMPTS.get(language or "en", _DEFAULT_PROMPTS["en"])
+
+
+def transcribe_options(language: str | None) -> dict:
+    """Decoding options shared by the PC-side STT and the /transcribe endpoint."""
+    options = {
+        "language": language,
+        "fp16": False,
+        "condition_on_previous_text": False,
+    }
+    if STT_BEAM_SIZE > 1:
+        options["beam_size"] = STT_BEAM_SIZE
+    prompt = initial_prompt_for(language)
+    if prompt:
+        options["initial_prompt"] = prompt
+    return options
 
 
 def _load_model():
@@ -288,7 +364,8 @@ def transcribe(audio: np.ndarray, sample_rate: int = 16000,
     Parameters:
         audio: Audio data (float32 numpy array)
         sample_rate: Sample rate
-        language: Language code ("zh"=Chinese, "en"=English, None=auto-detect)
+        language: "en" / "zh" force a language; "auto" (default) detects it
+                  among STT_LANGUAGES
 
     Returns:
         str: Recognized text
@@ -309,16 +386,10 @@ def transcribe(audio: np.ndarray, sample_rate: int = 16000,
 
     try:
         sf.write(tmp_path, audio, sample_rate)
-        options = {
-            "language": language,
-            "fp16": False,
-            "condition_on_previous_text": False,
-        }
-        if STT_INITIAL_PROMPT:
-            options["initial_prompt"] = STT_INITIAL_PROMPT
-        result = model.transcribe(tmp_path, **options)
+        resolved = resolve_language(model, tmp_path, language)
+        result = model.transcribe(tmp_path, **transcribe_options(resolved))
         text = result["text"].strip()
-        logger.info("[STT] Recognition result: %s", text)
+        logger.info("[STT] Recognition result (%s): %s", result.get("language") or resolved, text)
         return text
     finally:
         try:

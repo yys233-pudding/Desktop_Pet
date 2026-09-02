@@ -404,6 +404,13 @@ _VOICE_TOOLS = {"play_voice", "robot_speak"}
 _VALID_TONES = {"normal", "friendly", "warning"}
 
 
+def _tts_prefs() -> dict:
+    """Console-selected TTS voice/rate (B8) — only the non-empty fields, so an
+    older Pi that ignores unknown keys keeps working."""
+    tts = console_state.get_settings().get("tts", {}) or {}
+    return {key: tts[key] for key in ("voice", "rate") if tts.get(key)}
+
+
 def _play_action_on_pi(action: dict) -> None:
     """Send a voice tool's text to Pi /speak so sensor reminders are actually
     spoken. Sensor path only — the voice-chat path plays replies in
@@ -422,13 +429,7 @@ def _play_action_on_pi(action: dict) -> None:
         if tone not in _VALID_TONES:
             tone = "friendly"
     payload = {"text": text[:500], "tone": tone}
-    # B8 voice / rate preferences — only sent when set, so an older Pi that
-    # ignores unknown keys keeps working
-    tts = console_state.get_settings().get("tts", {})
-    if tts.get("voice"):
-        payload["voice"] = tts["voice"]
-    if tts.get("rate"):
-        payload["rate"] = tts["rate"]
+    payload.update(_tts_prefs())
     try:
         requests.post(
             f"{_PI_BASE}/speak",
@@ -754,6 +755,9 @@ async def voice_command(request: Request):
         "msg": "Chat complete",
         "speak_text": speak_text,
         "dialogue_ended": bool(action.get("dialogue_ended", True)),
+        # Console voice/rate so the Pi dialogue loop speaks with the same voice
+        # as sensor reminders; empty when nothing is selected.
+        "tts": _tts_prefs(),
         "action": action,
     })
 
@@ -792,21 +796,16 @@ async def transcribe_audio(request: Request):
             tmp_path = f.name
             f.write(audio_bytes)
 
-        # Whisper recognition
-        from voice.stt import STT_INITIAL_PROMPT, STT_LANGUAGE, _load_model
-        model = _load_model()
-        options = {
-            "language": STT_LANGUAGE,
-            "fp16": False,
-            "condition_on_previous_text": False,
-        }
-        if STT_INITIAL_PROMPT:
-            options["initial_prompt"] = STT_INITIAL_PROMPT
-        result = model.transcribe(tmp_path, **options)
+        # Whisper recognition; language policy and decoding options live in voice/stt.py
+        from voice import stt
+        model = stt._load_model()
+        language = stt.resolve_language(model, tmp_path)
+        result = model.transcribe(tmp_path, **stt.transcribe_options(language))
         text = result["text"].strip()
+        detected = result.get("language") or language
 
-        logger.info("[Server] STT recognized: %s", text)
-        return JSONResponse(content={"code": 200, "text": text})
+        logger.info("[Server] STT recognized (%s): %s", detected, text)
+        return JSONResponse(content={"code": 200, "text": text, "language": detected})
 
     except Exception as e:
         logger.error("[Server] STT failed: %s", e, exc_info=True)
