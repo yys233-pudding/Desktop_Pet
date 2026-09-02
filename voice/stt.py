@@ -159,8 +159,8 @@ def record_with_vad(
 
     How it works:
     1. Continuously monitors microphone input
-    2. When volume exceeds threshold (energy_threshold),判定"用户开始说话"
-    3. When volume stays below threshold for longer than silence_timeout seconds,判定"用户说完了"
+    2. When the volume exceeds the threshold (energy_threshold), the user is considered to have started speaking
+    3. When the volume stays below the threshold for longer than silence_timeout seconds, the user is considered to have finished speaking
     4. Automatically stops recording and returns audio data
 
     Parameters:
