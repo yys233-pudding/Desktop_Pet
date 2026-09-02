@@ -18,15 +18,15 @@ def test_edge_params_precedence_request_then_env_then_profile(monkeypatch):
     baymax = profiles.PROFILES["baymax"]
 
     assert profiles.edge_params(baymax, "friendly") == {
-        "voice": "en-US-BrianNeural", "rate": "-25%", "volume": "+0%", "pitch": "-8Hz",
+        "voice": "en-US-AndrewNeural", "rate": "-30%", "volume": "+0%", "pitch": "-8Hz",
     }
-    monkeypatch.setenv("TTS_VOICE", "en-US-AndrewNeural")
-    assert profiles.edge_params(baymax, "warning")["voice"] == "en-US-AndrewNeural"
+    monkeypatch.setenv("TTS_VOICE", "en-US-ChristopherNeural")
+    assert profiles.edge_params(baymax, "warning")["voice"] == "en-US-ChristopherNeural"
     assert profiles.edge_params(baymax, "warning", voice="en-GB-RyanNeural", rate="+3%") == {
         "voice": "en-GB-RyanNeural", "rate": "+3%", "volume": "+5%", "pitch": "+0Hz",
     }
     # unknown tone → the profile's normal settings
-    assert profiles.edge_params(baymax, "shouting")["rate"] == "-28%"
+    assert profiles.edge_params(baymax, "shouting")["rate"] == "-32%"
 
 
 def test_rocky_profile_keeps_the_previous_voice_chain(monkeypatch):
@@ -49,7 +49,7 @@ def test_pc_side_notices_follow_the_active_profile(monkeypatch):
     monkeypatch.delenv("TTS_PROFILE", raising=False)
     assert tts.edge_kwargs("warning") == {"voice": "en-US-GuyNeural", "rate": "+2%", "volume": "+15%", "pitch": "+0Hz"}
     monkeypatch.setenv("TTS_PROFILE", "baymax")
-    assert tts.edge_kwargs("normal")["voice"] == "en-US-BrianNeural"
+    assert tts.edge_kwargs("normal")["voice"] == "en-US-AndrewNeural"
 
 
 def test_espeak_command_applies_rate_on_top_of_the_profile_speed():

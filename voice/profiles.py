@@ -61,10 +61,10 @@ PROFILES = {
     ),
     "baymax": VoiceProfile(
         name="baymax",
-        edge_voice="en-US-BrianNeural",
-        # Baymax speaks slowly even when the message is urgent.  Brian's natural pace is
-        # brisk, so these rates sit lower than a News-style voice would need.
-        rate={"normal": "-28%", "friendly": "-25%", "warning": "-18%"},
+        edge_voice="en-US-AndrewNeural",
+        # Baymax speaks slowly even when the message is urgent.  Andrew's natural pace is
+        # brisk, so these rates sit well below what a News-style voice would need.
+        rate={"normal": "-32%", "friendly": "-30%", "warning": "-24%"},
         volume={"normal": "+0%", "friendly": "+0%", "warning": "+5%"},
         pitch={"normal": "-5Hz", "friendly": "-8Hz", "warning": "+0Hz"},
         # slight pitch drop → soft high-frequency roll-off → warmth → light body resonance → normalize
