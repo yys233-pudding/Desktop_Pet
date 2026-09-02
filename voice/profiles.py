@@ -12,11 +12,11 @@ profile, so live speech and pre-rendered clips sound alike.
 
 Select with ``TTS_PROFILE``:
 
-* ``rocky``  — the voice the team has used so far (pitch-up + chorus "small
-  robot" chain).  Default, so nothing changes until someone opts in.
-* ``baymax`` — a calm, slow, warm *sound-alike* of Baymax: a soft neural voice,
-  slower pacing, slightly lower pitch, no chorus, light reverb.  It imitates the
-  character's manner, not a specific actor's voice.
+* ``baymax`` — the default: a calm, slow, warm *sound-alike* of Baymax (a soft
+  neural voice, slower pacing, slightly lower pitch, no chorus, light reverb).
+  It imitates the character's manner, not a specific actor's voice.
+* ``rocky``  — the voice the team used before (pitch-up + chorus "small robot"
+  chain); set ``TTS_PROFILE=rocky`` to get it back.
 
 Precedence for the neural voice: an explicit request ``voice`` (console B8)
 > ``TTS_VOICE`` environment override > the profile's voice.
@@ -80,7 +80,7 @@ PROFILES = {
     ),
 }
 
-DEFAULT_PROFILE = "rocky"
+DEFAULT_PROFILE = "baymax"
 
 
 def active_profile(name: str | None = None) -> VoiceProfile:

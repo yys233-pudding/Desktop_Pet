@@ -3,13 +3,13 @@
 from voice import profiles
 
 
-def test_default_profile_is_rocky_and_unknown_names_fall_back(monkeypatch):
+def test_default_profile_is_baymax_and_unknown_names_fall_back(monkeypatch):
     monkeypatch.delenv("TTS_PROFILE", raising=False)
-    assert profiles.active_profile().name == "rocky"
-    monkeypatch.setenv("TTS_PROFILE", "baymax")
     assert profiles.active_profile().name == "baymax"
-    monkeypatch.setenv("TTS_PROFILE", "no-such-voice")
+    monkeypatch.setenv("TTS_PROFILE", "rocky")
     assert profiles.active_profile().name == "rocky"
+    monkeypatch.setenv("TTS_PROFILE", "no-such-voice")
+    assert profiles.active_profile().name == "baymax"
     assert profiles.active_profile("BAYMAX").name == "baymax"
 
 
@@ -42,14 +42,14 @@ def test_rocky_profile_keeps_the_previous_voice_chain(monkeypatch):
 
 def test_pc_side_notices_follow_the_active_profile(monkeypatch):
     """voice/tts.py (PC fallback notices) uses the same recipe as the robot; note that
-    this made the warning-tone rate -8%/+2% (rocky) instead of the old PC-only +10%."""
+    with the rocky profile the warning-tone rate became +2% instead of the old PC-only +10%."""
     from voice import tts
 
     monkeypatch.delenv("TTS_VOICE", raising=False)
     monkeypatch.delenv("TTS_PROFILE", raising=False)
+    assert tts.edge_kwargs("warning") == {"voice": "en-US-AndrewNeural", "rate": "-24%", "volume": "+5%", "pitch": "+0Hz"}
+    monkeypatch.setenv("TTS_PROFILE", "rocky")
     assert tts.edge_kwargs("warning") == {"voice": "en-US-GuyNeural", "rate": "+2%", "volume": "+15%", "pitch": "+0Hz"}
-    monkeypatch.setenv("TTS_PROFILE", "baymax")
-    assert tts.edge_kwargs("normal")["voice"] == "en-US-AndrewNeural"
 
 
 def test_espeak_command_applies_rate_on_top_of_the_profile_speed():

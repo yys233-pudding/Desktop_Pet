@@ -372,10 +372,10 @@ PC_BASE_URL=http://<pc_ip>:8001
 # Shared secret (must match on both PC and Pi)
 PET_SECRET=desktop-pet-dev-secret-2026
 
-# Optional: voice recipe (rocky = current voice, baymax = calm sound-alike);
+# Optional: voice recipe (baymax = calm sound-alike, the default; rocky = the previous voice);
 # TTS_VOICE, if set, pins one edge-tts voice for every profile, so leave it unset
 # unless you really want to override the profile's voice.
-TTS_PROFILE=rocky
+TTS_PROFILE=baymax
 # TTS_VOICE=
 
 # Optional: Whisper model size (tiny/base/small)
@@ -923,9 +923,9 @@ PC_BASE_URL=http://<PC的IP>:8001
 # 共享密钥（PC 和 Pi 必须一致）
 PET_SECRET=desktop-pet-dev-secret-2026
 
-# 可选：音色配置（rocky = 现有音色，baymax = 平静缓慢的"大白"风格）；
+# 可选：音色配置（baymax = 平静缓慢的"大白"风格，默认；rocky = 之前的音色）；
 # 设置了 TTS_VOICE 会覆盖所有配置的音色，除非确实要强制指定，否则留空。
-TTS_PROFILE=rocky
+TTS_PROFILE=baymax
 # TTS_VOICE=
 
 # 可选：Whisper 模型大小（tiny/base/small）

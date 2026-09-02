@@ -14,8 +14,8 @@ client = TestClient(server.app, headers=get_secret_headers())
 
 @pytest.fixture
 def library(tmp_path, monkeypatch):
-    """A one-clip library rendered with the rocky profile, plus recording fakes."""
-    manifest = {"profile": "rocky", "tone": "friendly",
+    """A one-clip library rendered with the default (baymax) profile, plus recording fakes."""
+    manifest = {"profile": "baymax", "tone": "friendly",
                 "clips": {"welcome": {"text": "Welcome back!", "file": "welcome.wav"}}}
     (tmp_path / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     (tmp_path / "welcome.wav").write_bytes(b"RIFF")
@@ -55,7 +55,7 @@ def test_console_voice_override_bypasses_the_library(library):
 
 
 def test_profile_mismatch_bypasses_the_library(library, monkeypatch):
-    monkeypatch.setenv("TTS_PROFILE", "baymax")
+    monkeypatch.setenv("TTS_PROFILE", "rocky")
     assert _speak(voice_key="welcome").json()["engine"] == "fake"
 
 

@@ -113,7 +113,7 @@ def render_clip(profile: VoiceProfile, text: str, tone: str, wav_path: str, use_
 def main(argv: list | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", default="build/voices", help="output directory (default: build/voices)")
-    parser.add_argument("--profile", default=None, help="voice profile (default: TTS_PROFILE or rocky)")
+    parser.add_argument("--profile", default=None, help="voice profile (default: TTS_PROFILE or baymax)")
     parser.add_argument("--tone", default="friendly", choices=["normal", "friendly", "warning"],
                         help="tone used for every clip (the sensor path speaks reminders as friendly)")
     parser.add_argument("--extra", default=None, help="file with extra key=text lines")
