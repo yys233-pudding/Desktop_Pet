@@ -33,8 +33,18 @@ def test_playback_command_prefers_afplay_on_mac_and_degrades_on_linux(monkeypatc
     assert preview.playback_command("x.wav", "Windows") is None
 
 
-def test_cli_rejects_unknown_profile():
+def test_default_text_follows_the_language():
+    """--text may be omitted; an English sample sentence would not exercise a Chinese voice."""
+    preview = _load()
+    assert preview.default_text() == preview.DEFAULT_TEXT
+    assert preview.default_text("en") == preview.DEFAULT_TEXT
+    assert preview.default_text("zh") == preview.DEFAULT_TEXT_ZH
+
+
+def test_cli_rejects_unknown_profile_and_language():
     preview = _load()
     import pytest
     with pytest.raises(SystemExit):
         preview.main(["--profile", "baymex", "--no-play"])
+    with pytest.raises(SystemExit):
+        preview.main(["--language", "de", "--no-play"])

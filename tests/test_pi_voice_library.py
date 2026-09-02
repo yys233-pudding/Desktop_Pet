@@ -26,7 +26,7 @@ def library(tmp_path, monkeypatch):
     played, synthesized = [], []
     monkeypatch.setattr(server, "_play_clip", lambda path: played.append(path))
     monkeypatch.setattr(server, "_tts",
-                        lambda text, tone, voice="", rate="": synthesized.append(text) or {"status": "success", "engine": "fake"})
+                        lambda text, tone, voice="", rate="", language="en": synthesized.append(text) or {"status": "success", "engine": "fake"})
     return {"dir": tmp_path, "played": played, "synthesized": synthesized, "manifest": manifest}
 
 
@@ -88,6 +88,12 @@ def test_voice_key_is_sanitized_to_a_safe_file_name():
     assert SpeakRequest(text="x").voice_key == ""
     assert SpeakRequest(text="x", voice_key=None).voice_key == ""
     assert SpeakRequest(text="x", voice=None).voice == ""
+
+
+def test_the_clip_library_still_matches_on_text_when_a_language_is_sent(library):
+    """The language never enters the clip lookup: the recorded text is the key."""
+    assert _speak(voice_key="welcome", language="en").json()["engine"] == "voice-library"
+    assert library["played"] == [str(library["dir"] / "welcome.wav")]
 
 
 def test_manifest_is_reloaded_when_it_changes(library):

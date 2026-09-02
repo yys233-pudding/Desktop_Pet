@@ -11,7 +11,9 @@ How to start:
     uvicorn pi.server:app --host 0.0.0.0 --port 8000   # server only
 
 Speech (/speak): the voice recipe (neural voice, pacing, sox effects, espeak-ng
-fallback) is the active TTS_PROFILE from voice/profiles.py. When the request
+fallback) is the active TTS_PROFILE from voice/profiles.py; the request may carry
+the language ("en" / "zh") so a Chinese reply is read by a Chinese-capable voice,
+and when it does not, the language is inferred from the text. When the request
 carries a voice_key and a pre-rendered clip for it exists in the voice library
 (pi/voices or PET_VOICE_LIBRARY, built with scripts/build_voice_library.py) whose
 recorded text, tone and profile match, the clip is played instead of synthesizing;
@@ -50,6 +52,7 @@ from typing import Literal
 from comm.auth import verify_secret, SECRET_HEADER
 from comm.expressions import ExpressionName
 from pi import expression_display
+from voice.dialogue import normalize_language, text_language
 from voice.profiles import active_profile, edge_params, espeak_command, sox_command
 
 # ── Logging Configuration ───────────────────────────────────────────────────
@@ -93,6 +96,7 @@ class SpeakRequest(BaseModel):
     voice: str = ""  # B8: edge-tts voice name override, e.g. "en-US-GuyNeural"
     rate: str = ""   # B8: edge-tts/espeak-ng speed override, e.g. "+10%" / "-20%"
     voice_key: str = ""  # optional pre-rendered clip key (play_voice message); unknown keys are ignored
+    language: str = ""   # "en" / "zh"; empty (or unrecognised) → inferred from the text
 
     def __init__(self, **data):
         if "text" in data:
@@ -102,6 +106,10 @@ class SpeakRequest(BaseModel):
             data["voice_key"] = key if _VOICE_KEY_RE.match(key) else ""
         if "voice" in data:
             data["voice"] = str(data["voice"] or "").strip()[:60]  # Truncate; None → default voice
+        if "language" in data:
+            # Loose tags ("zh-CN", "english") are accepted; anything else is
+            # dropped so handle_speak falls back to the language of the text.
+            data["language"] = normalize_language(data["language"])
         if "rate" in data:
             rate = str(data["rate"]).strip()
             if rate and not _RATE_RE.match(rate):
@@ -145,31 +153,34 @@ def health_check():
 
 # ── TTS Implementation ─────────────────────────────────────────────────────
 
-def _speak_espeak(text: str, tone: str = "normal", rate: str = "") -> None:
+def _speak_espeak(text: str, tone: str = "normal", rate: str = "", language: str = "en") -> None:
     """Synthesize and play locally with espeak-ng (offline, most reliable).
 
     espeak-ng has no equivalent of edge-tts named voices, so `voice` is not
     accepted here (the caller ignores it for this path). `rate`, if given, is
     a signed percentage (already validated by SpeakRequest) applied on top of
     the active profile's base speed for the tone, e.g. "+10%" on 150 wpm → 165 wpm.
+    `language` picks the profile's espeak voice ("en" → en-us, "zh" → cmn).
     """
     result = subprocess.run(
-        espeak_command(active_profile(), text, tone, rate),
+        espeak_command(active_profile(), text, tone, rate, language),
         capture_output=True,
     )
     if result.returncode != 0:
         raise RuntimeError(f"espeak-ng failed: {result.stderr.decode()}")
 
 
-async def _speak_edge_async(text: str, tone: str = "normal", voice: str = "", rate: str = "") -> None:
+async def _speak_edge_async(
+    text: str, tone: str = "normal", voice: str = "", rate: str = "", language: str = "en",
+) -> None:
     """Cloud synthesis with edge-tts → sox adds cute robot sound effect → play"""
     import edge_tts  # Import only when needed
 
     # The neural voice and per-tone rate/volume/pitch come from the active
     # TTS_PROFILE (voice/profiles.py); an explicit request voice/rate (console B8)
-    # overrides the profile.
+    # overrides the profile, unless the voice cannot speak `language`.
     profile = active_profile()
-    communicate = edge_tts.Communicate(text=text, **edge_params(profile, tone, voice, rate))
+    communicate = edge_tts.Communicate(text=text, **edge_params(profile, tone, voice, rate, language))
 
     with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as f:
         tmp_path = f.name
@@ -213,11 +224,13 @@ async def _speak_edge_async(text: str, tone: str = "normal", voice: str = "", ra
                 pass
 
 
-def _tts(text: str, tone: str = "normal", voice: str = "", rate: str = "") -> dict:
+def _tts(text: str, tone: str = "normal", voice: str = "", rate: str = "", language: str = "en") -> dict:
     """
     TTS dispatch function (explicit dependency injection strategy):
-    1. Try edge-tts first (better English quality, needs network + mpg123)
+    1. Try edge-tts first (better quality, needs network + mpg123)
     2. Fall back to espeak-ng (local offline, pre-installed on Pi)
+
+    `language` ("en" / "zh") selects the voice both engines speak with.
     """
     # Option A: edge-tts
     try:
@@ -225,7 +238,7 @@ def _tts(text: str, tone: str = "normal", voice: str = "", rate: str = "") -> di
         result = subprocess.run(["which", "mpg123"], capture_output=True)
         if result.returncode == 0:
             # edge-tts is async; use asyncio.run() in sync route
-            asyncio.run(_speak_edge_async(text, tone, voice, rate))
+            asyncio.run(_speak_edge_async(text, tone, voice, rate, language))
             logger.info("[TTS] Played successfully with edge-tts")
             return {"status": "success", "engine": "edge-tts"}
     except ImportError:
@@ -235,7 +248,7 @@ def _tts(text: str, tone: str = "normal", voice: str = "", rate: str = "") -> di
 
     # Option B: espeak-ng (voice is ignored here; see _speak_espeak docstring)
     try:
-        _speak_espeak(text, tone, rate)
+        _speak_espeak(text, tone, rate, language)
         logger.info("[TTS] Played successfully with espeak-ng")
         return {"status": "success", "engine": "espeak-ng"}
     except FileNotFoundError:
@@ -306,7 +319,10 @@ _expression_lock = threading.Lock()
 
 @app.post("/speak")
 def handle_speak(req: SpeakRequest):
-    logger.info(f"🔊 Speaking [{req.tone}]: {req.text}")
+    # The PC sends the language it recognised; older builds do not, so fall back
+    # to reading it off the text itself.
+    language = req.language or text_language(req.text)
+    logger.info(f"🔊 Speaking [{req.tone}/{language}]: {req.text}")
     with _speak_lock:
         # Pre-rendered clip first, but only when the request carries no voice/rate
         # override, so a console-selected voice is never silently ignored.
@@ -317,7 +333,7 @@ def handle_speak(req: SpeakRequest):
                 return {"action": "speak", "status": "success", "engine": "voice-library"}
             except Exception as exc:  # noqa: BLE001 - fall back to live synthesis
                 logger.warning("[Voice library] %s failed (%s); falling back to TTS", clip, exc)
-        result = _tts(req.text, req.tone, req.voice, req.rate)
+        result = _tts(req.text, req.tone, req.voice, req.rate, language)
     return {"action": "speak", **result}
 
 @app.post("/move")

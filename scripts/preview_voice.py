@@ -9,6 +9,7 @@ candidate neural voices — can be compared side by side before touching the rob
     python scripts/preview_voice.py --profile baymax \\
         --voice en-US-BrianNeural --voice en-US-ChristopherNeural --voice en-GB-RyanNeural
     python scripts/preview_voice.py --text "Hello. I am your personal healthcare companion."
+    python scripts/preview_voice.py --profile baymax --language zh   # the profile's Chinese voice
     python scripts/preview_voice.py --keep build/preview   # keep the rendered files
 
 Requirements on macOS:  pip install edge-tts   and   brew install sox ffmpeg
@@ -36,6 +37,12 @@ DEFAULT_TEXT = (
     "Hello, I am Pip. You have been sitting for sixty minutes. "
     "Please stand up and stretch for a moment."
 )
+DEFAULT_TEXT_ZH = "你好，我是皮普。你已经坐了六十分钟了，请起来活动一下。"
+
+
+def default_text(language: str = "en") -> str:
+    """The sample sentence to render when --text is omitted."""
+    return DEFAULT_TEXT_ZH if language == "zh" else DEFAULT_TEXT
 
 
 def render_plan(profiles: list, voices: list) -> list:
@@ -74,14 +81,15 @@ def _mp3_to_wav(mp3_path: str, wav_path: str) -> bool:
     return False
 
 
-def render(profile: VoiceProfile, voice: str, tone: str, text: str, out_dir: str) -> str:
+def render(profile: VoiceProfile, voice: str, tone: str, text: str, out_dir: str,
+           language: str = "en") -> str:
     """Render one sample; returns the path of the file to play (wav with sox, else mp3)."""
     import edge_tts
 
-    params = edge_params(profile, tone, voice=voice)
-    stem = f"{profile.name}_{params['voice']}_{tone}"
+    params = edge_params(profile, tone, voice=voice, language=language)
+    stem = f"{profile.name}_{params['voice']}_{tone}_{language}"
     mp3_path = os.path.join(out_dir, stem + ".raw.mp3")
-    print(f"\n▶ {profile.name:6s} voice={params['voice']} rate={params['rate']} "
+    print(f"\n▶ {profile.name:6s} [{language}] voice={params['voice']} rate={params['rate']} "
           f"volume={params['volume']} pitch={params['pitch']}")
     asyncio.run(edge_tts.Communicate(text=text, **params).save(mp3_path))
 
@@ -106,18 +114,22 @@ def main(argv: list | None = None) -> int:
     parser.add_argument("--voice", action="append", default=[],
                         help="edge-tts voice(s) to try instead of the profile's own; repeatable")
     parser.add_argument("--tone", default="friendly", choices=["normal", "friendly", "warning"])
-    parser.add_argument("--text", default=DEFAULT_TEXT)
+    parser.add_argument("--language", default="en", choices=["en", "zh"],
+                        help="language to speak; picks the profile's voice for it (default: en)")
+    parser.add_argument("--text", default=None,
+                        help="sentence to speak (default: a sample sentence in --language)")
     parser.add_argument("--keep", metavar="DIR", default=None, help="keep the rendered files in DIR")
     parser.add_argument("--no-play", action="store_true", help="render only")
     args = parser.parse_args(argv)
 
     plan = render_plan(args.profile or ["rocky", "baymax"], args.voice)
+    text = args.text or default_text(args.language)
     out_dir = args.keep or tempfile.mkdtemp(prefix="pet_voice_preview_")
     os.makedirs(out_dir, exist_ok=True)
-    print(f"text: {args.text}\ntone: {args.tone}\nfiles: {out_dir}")
+    print(f"text: {text}\ntone: {args.tone}\nlanguage: {args.language}\nfiles: {out_dir}")
 
     for profile, voice in plan:
-        path = render(profile, voice, args.tone, args.text, out_dir)
+        path = render(profile, voice, args.tone, text, out_dir, args.language)
         if args.no_play:
             continue
         cmd = playback_command(path)
