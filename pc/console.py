@@ -306,6 +306,8 @@ async def post_app_say(request: Request):
         tone = "friendly"
 
     payload = {"text": text, "tone": tone}
+    if preset:
+        payload["voice_key"] = preset   # Pi plays the pre-rendered clip when it matches
     # B8 preferences — only sent when set, so an older Pi keeps working.
     tts = console_state.get_settings().get("tts", {})
     if tts.get("voice"):

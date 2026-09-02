@@ -23,6 +23,7 @@ Audio dependency installation (on Raspberry Pi OS):
 """
 
 import asyncio
+import json
 import logging
 import os
 import re
@@ -40,6 +41,7 @@ from typing import Literal
 from comm.auth import verify_secret, SECRET_HEADER
 from comm.expressions import ExpressionName
 from pi import expression_display
+from voice.profiles import active_profile, edge_params, espeak_command, sox_command
 
 # ── Logging Configuration ───────────────────────────────────────────────────
 logging.basicConfig(
@@ -72,6 +74,8 @@ async def auth_middleware(request: Request, call_next):
 # B8: rate must be empty or a signed percentage like +10% / -20% (mirrors
 # pc/console_state.py's _RATE_RE, which is the same contract on the PC side).
 _RATE_RE = re.compile(r"^[+-]\d{1,3}%$")
+# voice_key names a file in the voice library, so it is restricted to a safe charset.
+_VOICE_KEY_RE = re.compile(r"^[a-z0-9_]{1,32}$")
 
 
 class SpeakRequest(BaseModel):
@@ -79,10 +83,14 @@ class SpeakRequest(BaseModel):
     tone: Literal["normal", "friendly", "warning"] = "normal"
     voice: str = ""  # B8: edge-tts voice name override, e.g. "en-US-GuyNeural"
     rate: str = ""   # B8: edge-tts/espeak-ng speed override, e.g. "+10%" / "-20%"
+    voice_key: str = ""  # optional pre-rendered clip key (play_voice message); unknown keys are ignored
 
     def __init__(self, **data):
         if "text" in data:
             data["text"] = str(data["text"]).strip()[:500]  # Truncate to prevent injection
+        if "voice_key" in data:
+            key = str(data["voice_key"]).strip().lower()
+            data["voice_key"] = key if _VOICE_KEY_RE.match(key) else ""
         if "voice" in data:
             data["voice"] = str(data["voice"]).strip()[:60]  # Truncate; any name is passed through as-is
         if "rate" in data:
@@ -128,28 +136,16 @@ def health_check():
 
 # ── TTS Implementation ─────────────────────────────────────────────────────
 
-# tone → espeak-ng speed mapping (default speed 175 wpm)
-_ESPEAK_RATE = {"normal": 150, "friendly": 130, "warning": 175}
-
-
 def _speak_espeak(text: str, tone: str = "normal", rate: str = "") -> None:
     """Synthesize and play locally with espeak-ng (offline, most reliable).
 
     espeak-ng has no equivalent of edge-tts named voices, so `voice` is not
     accepted here (the caller ignores it for this path). `rate`, if given, is
     a signed percentage (already validated by SpeakRequest) applied on top of
-    the tone's base speed, e.g. "+10%" on a 150wpm base → 165wpm.
+    the active profile's base speed for the tone, e.g. "+10%" on 150 wpm → 165 wpm.
     """
-    base_speed = _ESPEAK_RATE.get(tone, 150)
-    speed = base_speed
-    if rate:
-        pct = int(rate[:-1])  # strip trailing '%'; sign is preserved
-        speed = max(1, round(base_speed * (1 + pct / 100)))
-    # -v en-us → English voice
-    # -s <rate> → speed (words per minute)
-    # -a 180   → volume (0-200)
     result = subprocess.run(
-        ["espeak-ng", "-v", "en-us", "-s", str(speed), "-a", "180", text],
+        espeak_command(active_profile(), text, tone, rate),
         capture_output=True,
     )
     if result.returncode != 0:
@@ -160,24 +156,11 @@ async def _speak_edge_async(text: str, tone: str = "normal", voice: str = "", ra
     """Cloud synthesis with edge-tts → sox adds cute robot sound effect → play"""
     import edge_tts  # Import only when needed
 
-    # Simulate Rocky's voice from "Project Hail Mary": neutral + chord resonance + synthetic texture
-    # Yunxi (male voice) as base, rely on sox pitch-shifting for neutralization + chorus for chord layering
-    # B8: an explicit `voice` from the request overrides the env/default; empty keeps prior behavior.
-    voice = voice or os.getenv("TTS_VOICE", "en-US-GuyNeural")
-    # Slow and steady speech rate (Rocky speaks calmly)
-    rate_map = {"normal": "-8%", "friendly": "-10%", "warning": "+2%"}
-    vol_map  = {"normal": "+0%", "friendly": "+0%",  "warning": "+15%"}
-    pitch_map = {"normal": "+0Hz", "friendly": "+0Hz", "warning": "+0Hz"}
-    # B8: an explicit `rate` from the request overrides the tone-based default; empty keeps prior behavior.
-    rate = rate or rate_map.get(tone, "+8%")
-
-    communicate = edge_tts.Communicate(
-        text=text,
-        voice=voice,
-        rate=rate,
-        volume=vol_map.get(tone, "+0%"),
-        pitch=pitch_map.get(tone, "+15Hz"),
-    )
+    # The neural voice and per-tone rate/volume/pitch come from the active
+    # TTS_PROFILE (voice/profiles.py); an explicit request voice/rate (console B8)
+    # overrides the profile.
+    profile = active_profile()
+    communicate = edge_tts.Communicate(text=text, **edge_params(profile, tone, voice, rate))
 
     with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as f:
         tmp_path = f.name
@@ -187,10 +170,7 @@ async def _speak_edge_async(text: str, tone: str = "normal", voice: str = "", ra
     try:
         await communicate.save(tmp_path)
 
-        # Use sox to add cute robot sound effect:
-        #   pitch 250   → overall pitch shift (cuter)
-        #   echo 0.8 0.7 6 0.4 → slight metallic echo (robot feel)
-        #   treble +3   → boost high frequencies (crisper, bouncy)
+        # sox post-processing; the effect chain is part of the profile
         has_sox = subprocess.run(
             ["which", "sox"], capture_output=True
         ).returncode == 0
@@ -201,15 +181,8 @@ async def _speak_edge_async(text: str, tone: str = "normal", voice: str = "", ra
                 ["mpg123", "-q", "-w", wav_path, tmp_path],
                 check=True, capture_output=True,
             )
-            # Rocky sound chain: pitch shift neutralization → chorus (chord layering) → reverb (spatial resonance) → high-freq clarity
             subprocess.run(
-                ["sox", wav_path, robot_path,
-                 "pitch", "150",
-                 "chorus", "0.5", "0.9", "50", "0.4", "0.25", "2", "-t",
-                           "60", "0.32", "0.4", "1.3", "-s",
-                 "reverb", "50",
-                 "treble", "+2",
-                 "gain", "-n", "-2"],
+                sox_command(profile, wav_path, robot_path),
                 check=True, capture_output=True,
             )
             # Play processed audio
@@ -265,6 +238,54 @@ def _tts(text: str, tone: str = "normal", voice: str = "", rate: str = "") -> di
         raise HTTPException(status_code=500, detail=f"espeak-ng error: {e}")
 
 
+# ── Voice library: pre-rendered clips (scripts/build_voice_library.py) ──────
+# A clip is played only when the request's voice_key exists in manifest.json,
+# the manifest text equals the text being spoken (so changed sit thresholds
+# never play stale wording) and the clip was rendered with the active profile.
+VOICE_LIBRARY_DIR = os.getenv(
+    "PET_VOICE_LIBRARY",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "voices"),
+)
+_manifest_cache = {"mtime": None, "data": {}}
+
+
+def _load_manifest() -> dict:
+    path = os.path.join(VOICE_LIBRARY_DIR, "manifest.json")
+    try:
+        mtime = os.path.getmtime(path)
+    except OSError:
+        return {}
+    if _manifest_cache["mtime"] != mtime:
+        try:
+            with open(path, encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, ValueError) as exc:
+            logger.warning("[Voice library] cannot read %s: %s", path, exc)
+            data = {}
+        _manifest_cache["mtime"] = mtime
+        _manifest_cache["data"] = data if isinstance(data, dict) else {}
+    return _manifest_cache["data"]
+
+
+def library_clip(key: str, text: str) -> "str | None":
+    """Path of the pre-rendered clip for ``key`` if it matches ``text`` and the profile."""
+    if not key or not _VOICE_KEY_RE.match(key):
+        return None
+    manifest = _load_manifest()
+    if manifest.get("profile") != active_profile().name:
+        return None
+    entry = (manifest.get("clips") or {}).get(key)
+    if not isinstance(entry, dict) or (entry.get("text") or "").strip() != text.strip():
+        return None
+    filename = os.path.basename(str(entry.get("file") or f"{key}.wav"))
+    path = os.path.join(VOICE_LIBRARY_DIR, filename)
+    return path if os.path.isfile(path) else None
+
+
+def _play_clip(path: str) -> None:
+    subprocess.run(["aplay", "-q", path], check=True, capture_output=True)
+
+
 # Serialize playback: concurrent /speak requests (sensor reminder + chat reply)
 # queue up instead of talking over each other
 _speak_lock = threading.Lock()
@@ -278,6 +299,15 @@ _expression_lock = threading.Lock()
 def handle_speak(req: SpeakRequest):
     logger.info(f"🔊 Speaking [{req.tone}]: {req.text}")
     with _speak_lock:
+        # Pre-rendered clip first, but only when the request carries no voice/rate
+        # override, so a console-selected voice is never silently ignored.
+        clip = library_clip(req.voice_key, req.text) if not (req.voice or req.rate) else None
+        if clip:
+            try:
+                _play_clip(clip)
+                return {"action": "speak", "status": "success", "engine": "voice-library"}
+            except Exception as exc:  # noqa: BLE001 - fall back to live synthesis
+                logger.warning("[Voice library] %s failed (%s); falling back to TTS", clip, exc)
         result = _tts(req.text, req.tone, req.voice, req.rate)
     return {"action": "speak", **result}
 

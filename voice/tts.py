@@ -23,15 +23,10 @@ import tempfile
 logger = logging.getLogger(__name__)
 
 # ── Voice Configuration ─────────────────────────────────────────────────────
-# English voice; override with another English edge-tts voice if desired.
-EDGE_TTS_VOICE = os.getenv("TTS_VOICE", "en-US-GuyNeural")
-
-# tone → speed and volume mapping
-TONE_SETTINGS = {
-    "normal":   {"rate": "+0%",   "volume": "+0%"},
-    "friendly": {"rate": "-5%",   "volume": "+5%"},   # Slightly slower, gentle
-    "warning":  {"rate": "+10%",  "volume": "+15%"},  # Slightly faster, louder
-}
+# The neural voice and per-tone rate/volume/pitch come from the active
+# TTS_PROFILE (voice/profiles.py) — the same recipe the Pi uses — so the PC-side
+# fallback notices sound like the robot.
+from voice.profiles import active_profile, edge_params
 
 
 # ── edge-tts Async Implementation ───────────────────────────────────────────
@@ -44,14 +39,7 @@ async def _speak_edge_async(text: str, tone: str = "normal") -> None:
     except ImportError:
         raise ImportError("Please install edge-tts: pip install edge-tts")
 
-    settings = TONE_SETTINGS.get(tone, TONE_SETTINGS["normal"])
-
-    communicate = edge_tts.Communicate(
-        text=text,
-        voice=EDGE_TTS_VOICE,
-        rate=settings["rate"],
-        volume=settings["volume"],
-    )
+    communicate = edge_tts.Communicate(text=text, **edge_params(active_profile(), tone))
 
     # Save to temp file then play (more stable than streaming)
     with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as f:

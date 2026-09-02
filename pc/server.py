@@ -430,6 +430,11 @@ def _play_action_on_pi(action: dict) -> None:
             tone = "friendly"
     payload = {"text": text[:500], "tone": tone}
     payload.update(_tts_prefs())
+    if tool == "play_voice":
+        # Lets the Pi play its pre-rendered clip for this key when the text matches
+        key = (action.get("args") or {}).get("message")
+        if isinstance(key, str) and key:
+            payload["voice_key"] = key
     try:
         requests.post(
             f"{_PI_BASE}/speak",
