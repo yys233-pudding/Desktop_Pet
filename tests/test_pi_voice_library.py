@@ -79,6 +79,8 @@ def test_voice_key_is_sanitized_to_a_safe_file_name():
     assert SpeakRequest(text="x", voice_key="../etc/passwd").voice_key == ""
     assert SpeakRequest(text="x", voice_key="a" * 40).voice_key == ""
     assert SpeakRequest(text="x").voice_key == ""
+    assert SpeakRequest(text="x", voice_key=None).voice_key == ""
+    assert SpeakRequest(text="x", voice=None).voice == ""
 
 
 def test_manifest_is_reloaded_when_it_changes(library):

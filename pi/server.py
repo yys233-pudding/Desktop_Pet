@@ -89,10 +89,10 @@ class SpeakRequest(BaseModel):
         if "text" in data:
             data["text"] = str(data["text"]).strip()[:500]  # Truncate to prevent injection
         if "voice_key" in data:
-            key = str(data["voice_key"]).strip().lower()
+            key = str(data["voice_key"] or "").strip().lower()   # None → no key
             data["voice_key"] = key if _VOICE_KEY_RE.match(key) else ""
         if "voice" in data:
-            data["voice"] = str(data["voice"]).strip()[:60]  # Truncate; any name is passed through as-is
+            data["voice"] = str(data["voice"] or "").strip()[:60]  # Truncate; None → default voice
         if "rate" in data:
             rate = str(data["rate"]).strip()
             if rate and not _RATE_RE.match(rate):
