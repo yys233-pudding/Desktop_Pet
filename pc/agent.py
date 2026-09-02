@@ -125,8 +125,8 @@ A) IF INPUT IS A SYSTEM STATE — decide by priority (highest first):
 B) IF INPUT IS A VOICE COMMAND — map it to the tool (commands may be Chinese or English):
 - 向前走 / 前进 / go forward(s)       -> move_forward(duration=2, speed=0.8)
 - 后退 / go back / move backward(s)   -> move_backward(duration=2, speed=0.8)
-- 左转 / turn left                    -> turn_left(duration=1, speed=0.5)
-- 右转 / turn right                   -> turn_right(duration=1, speed=0.5)
+- 左转 / turn left                    -> turn_left(duration=1, speed=0.8)
+- 右转 / turn right                   -> turn_right(duration=1, speed=0.8)
 - 转身 / 转一圈 / turn around / spin around
                                         -> turn_around(direction="left", duration=2, speed=0.7)
 - 停 / 停下 / stop                    -> stop_robot()
@@ -155,7 +155,7 @@ the user's intent.
 Examples are illustrative, not exhaustive:
 - move/go forward or forwards -> move_forward(duration=2, speed=0.8)
 - move/go back, backward, backwards, or back up -> move_backward(duration=2, speed=0.8)
-- turn left/right -> turn_left/turn_right(duration=1, speed=0.5)
+- turn left/right -> turn_left/turn_right(duration=1, speed=0.8)
 - turn around, spin around, 转身, 转一圈 -> turn_around
 - stop/halt -> stop_robot
 - emergency stop -> emergency_stop
@@ -633,11 +633,11 @@ def _execute_clear_movement_fallback(text: str) -> dict | None:
         speak_text = "Turning around now."
     elif re.search(r"\bturn\s+left\b|左转", normalized):
         tool_name = "turn_left"
-        args = {"duration": 1.0, "speed": 0.5}
+        args = {"duration": 1.0, "speed": 0.8}
         speak_text = "Turning left now."
     elif re.search(r"\bturn\s+right\b|右转", normalized):
         tool_name = "turn_right"
-        args = {"duration": 1.0, "speed": 0.5}
+        args = {"duration": 1.0, "speed": 0.8}
         speak_text = "Turning right now."
     elif re.search(r"\b(?:move|go)\s+back(?:wards?)?\b|\bback\s+up\b|后退|倒退", normalized):
         tool_name = "move_backward"
