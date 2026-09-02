@@ -7,7 +7,7 @@ candidate neural voices — can be compared side by side before touching the rob
     python scripts/preview_voice.py                       # rocky, then baymax
     python scripts/preview_voice.py --profile baymax --tone warning
     python scripts/preview_voice.py --profile baymax \\
-        --voice en-US-DavisNeural --voice en-US-TonyNeural --voice en-GB-RyanNeural
+        --voice en-US-AndrewNeural --voice en-US-ChristopherNeural --voice en-GB-RyanNeural
     python scripts/preview_voice.py --text "Hello. I am your personal healthcare companion."
     python scripts/preview_voice.py --keep build/preview   # keep the rendered files
 

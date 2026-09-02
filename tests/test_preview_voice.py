@@ -18,8 +18,8 @@ def test_render_plan_pairs_profiles_with_voice_overrides():
     plan = preview.render_plan(["rocky", "baymax"], [])
     assert [(p.name, v) for p, v in plan] == [("rocky", ""), ("baymax", "")]
 
-    plan = preview.render_plan(["baymax"], ["en-US-DavisNeural", "en-US-TonyNeural"])
-    assert [(p.name, v) for p, v in plan] == [("baymax", "en-US-DavisNeural"), ("baymax", "en-US-TonyNeural")]
+    plan = preview.render_plan(["baymax"], ["en-US-AndrewNeural", "en-US-ChristopherNeural"])
+    assert [(p.name, v) for p, v in plan] == [("baymax", "en-US-AndrewNeural"), ("baymax", "en-US-ChristopherNeural")]
 
 
 def test_playback_command_prefers_afplay_on_mac_and_degrades_on_linux(monkeypatch):
