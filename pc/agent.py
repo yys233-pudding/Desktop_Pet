@@ -54,7 +54,7 @@ from langgraph.graph.message import add_messages
 from pc import console_state
 from pc.tools import all_tools
 from voice.tts import speak as tts_speak
-from voice.dialogue import extract_dialogue_state
+from voice.dialogue import extract_dialogue_state, normalize_language
 
 logger = logging.getLogger(__name__)
 
@@ -188,7 +188,10 @@ You are {{PET_NAME}}, a caring desktop robot pet with memory.
 
 IMPORTANT LANGUAGE RULE:
 - The user may speak English or Chinese; understand either.
-- Respond in English only, even when recognition is unclear.
+- Reply in the language of the current user message: Chinese for Chinese
+  input, English otherwise.{{LANGUAGE_HINT}}
+- When the user speaks Chinese, prefer robot_speak with a short Chinese
+  sentence over play_voice (its clips are English).
 - Never use emoji or emoticons.
 - Keep spoken content short: 1–2 sentences.
 
@@ -356,8 +359,20 @@ def _sensor_prompt() -> str:
     return _render_prompt(SYSTEM_PROMPT_TEMPLATE)
 
 
-def _chat_prompt() -> str:
-    return _render_prompt(CHAT_SYSTEM_PROMPT_TEMPLATE)
+# What the chat prompt says once the recogniser has named a language. The
+# prompt already tells the model to follow the user's language; this removes
+# the ambiguity of a mixed utterance ("Pip, 讲个笑话").
+_LANGUAGE_HINTS = {
+    "zh": " The current message was recognised as Chinese; reply in Chinese.",
+    "en": " The current message was recognised as English; reply in English.",
+}
+
+
+def _chat_prompt(language: str | None = None) -> str:
+    """The chat prompt; *language* is the STT verdict for the current turn."""
+    hint = _LANGUAGE_HINTS.get(normalize_language(language), "")
+    prompt = _render_prompt(CHAT_SYSTEM_PROMPT_TEMPLATE)
+    return prompt.replace("{{LANGUAGE_HINT}}", hint)
 
 
 def _movement_prompt() -> str:
@@ -539,6 +554,21 @@ def _build_movement_agent():
 agent = _build_agent(_sensor_prompt, "sensor")
 chat_agent = _build_agent(_chat_prompt, "chat")
 movement_agent = _build_movement_agent()
+
+# One compiled chat graph per recognised language. The topology is identical;
+# only the system prompt's language hint differs, and the prompt provider is
+# fixed when a graph is built, so the graphs are cached instead of rebuilt for
+# every utterance. "" is the graph without a hint (text chat, older callers).
+_chat_agents: dict[str, object] = {"": chat_agent}
+
+
+def _chat_agent_for(language: str | None = None):
+    """The chat graph whose system prompt is written for *language*."""
+    language = normalize_language(language)
+    if language not in _chat_agents:
+        _chat_agents[language] = _build_agent(lambda: _chat_prompt(language), "chat")
+    return _chat_agents[language]
+
 
 # ── Token Management: Chat History Truncator ───────────────────────────────
 # Automatically truncates by token count, keeping recent messages to prevent overflow
@@ -918,7 +948,8 @@ def run_agent(state_str: str) -> dict:
     return _call_with_timeout(agent, messages, max_retries=1)
 
 
-def run_chat(text: str, history: list[dict], sensor_state: dict | None = None) -> tuple[dict, list[dict]]:
+def run_chat(text: str, history: list[dict], sensor_state: dict | None = None,
+             language: str | None = None) -> tuple[dict, list[dict]]:
     """
     Chat call with memory (for voice conversation).
 
@@ -931,6 +962,9 @@ def run_chat(text: str, history: list[dict], sensor_state: dict | None = None) -
         text: What the user said
         history: Chat history [{"role": "user"/"assistant", "content": "..."}, ...]
         sensor_state: Latest sensor fusion state (optional, injected into chat context)
+        language: Language the recogniser reported for this utterance
+                  ("en" / "zh"); None (the console's text chat) leaves the
+                  prompt's own "reply in the user's language" rule alone
 
     Returns: (action_dict, updated_history)
     """
@@ -966,7 +1000,7 @@ def run_chat(text: str, history: list[dict], sensor_state: dict | None = None) -
 
     # All chat requests use the tool-enabled agent.
     # The system prompt guarantees exactly one tool call per user turn.
-    target_agent = chat_agent
+    target_agent = _chat_agent_for(language)
     action = _call_with_timeout(target_agent, messages, max_retries=1)
 
     # Let the LLM interpret language first. If it only narrates a clear

@@ -21,25 +21,28 @@ Usage:
 
 Dependencies:
     pip install openai-whisper sounddevice soundfile numpy
-    # First run will auto-download Whisper model (base ~140MB)
+    # First run will auto-download Whisper model (small ~460MB)
 """
 
 from __future__ import annotations
 
+import difflib
 import os
 import logging
+import re
 import tempfile
 import threading
 import time
 import numpy as np
 
-from voice.dialogue import WAKE_PREFIX
+from voice.dialogue import wake_name
 
 logger = logging.getLogger(__name__)
 
 # Whisper model size (adjustable via environment variable)
-# tiny=39MB fastest | base=140MB recommended | small=460MB more accurate
-WHISPER_MODEL = os.getenv("WHISPER_MODEL", "base")
+# tiny | base | small | medium. `small` (~460 MB, downloaded on first use) is
+# noticeably more accurate on far-field speech; use `base` on slow PCs.
+WHISPER_MODEL = os.getenv("WHISPER_MODEL", "small")
 
 # Language policy.
 #   "en" / "zh"  force one language (what the team used while accuracy was poor)
@@ -60,10 +63,29 @@ STT_BEAM_SIZE = max(0, int(os.getenv("STT_BEAM_SIZE", "5") or 0))
 # An explicit STT_INITIAL_PROMPT always wins; otherwise a short prompt in the
 # language being decoded biases Whisper toward the pet's name and command words.
 STT_INITIAL_PROMPT = os.getenv("STT_INITIAL_PROMPT", "").strip()
+_EN_WAKE_NAME = wake_name("en")
+_ZH_WAKE_NAME = wake_name("zh")
 _DEFAULT_PROMPTS = {
-    "en": f"The desktop pet's name is {WAKE_PREFIX}.",
-    "zh": f"桌面宠物的名字是 {WAKE_PREFIX}。",
+    "en": f"The desktop pet's name is {_EN_WAKE_NAME}.",
+    # Both spellings when the pet has a Chinese alias, so Whisper keeps the name
+    # intact whichever script it writes.  Plain commas only: Whisper copies the
+    # prompt's punctuation into its output, and parentheses leak into the text.
+    "zh": (
+        f"桌面宠物的名字是{_ZH_WAKE_NAME}，也叫 {_EN_WAKE_NAME}。"
+        if _ZH_WAKE_NAME != _EN_WAKE_NAME
+        else f"桌面宠物的名字是{_ZH_WAKE_NAME}。"
+    ),
 }
+
+# ── Confidence gating ───────────────────────────────────────────────────────
+# Whisper happily invents text for silence or room noise.  A clip is dropped
+# when it is probably not speech at all, or when the decoder was unsure.
+# no_speech_prob above this is "nobody spoke".
+STT_NO_SPEECH_THRESHOLD = float(os.getenv("STT_NO_SPEECH_THRESHOLD", "0.6"))
+# Mean per-token log probability below this is a guess, not a transcription.
+STT_LOGPROB_THRESHOLD = float(os.getenv("STT_LOGPROB_THRESHOLD", "-1.0"))
+# gzip compression ratio above this means repeated text ("thank you thank you...").
+STT_COMPRESSION_RATIO_THRESHOLD = float(os.getenv("STT_COMPRESSION_RATIO_THRESHOLD", "2.4"))
 
 # ── VAD Configuration (fine-tunable via environment variables) ──────────────
 # Volume threshold: above this value is considered "speaking" (RMS energy value, float32 range 0~1)
@@ -132,6 +154,99 @@ def transcribe_options(language: str | None) -> dict:
     if prompt:
         options["initial_prompt"] = prompt
     return options
+
+
+def assess_result(result: dict) -> dict:
+    """Score one Whisper result and decide whether it may reach the LLM.
+
+    Pure (no model, no I/O).  Segment values are weighted by segment duration so
+    a long confident sentence is not dropped because of one short noisy segment.
+    ``rejected`` is ``None``, ``"no_speech"`` or ``"low_confidence"``.
+    """
+    segments = result.get("segments") or []
+    text = (result.get("text") or "").strip()
+
+    no_speech_prob, avg_logprob, compression_ratio = 1.0, float("-inf"), 1.0
+    if segments:
+        weights = [
+            max(float(seg.get("end", 0.0)) - float(seg.get("start", 0.0)), 1e-3)
+            for seg in segments
+        ]
+        total = sum(weights)
+        no_speech_prob = sum(
+            w * float(seg.get("no_speech_prob", 0.0)) for w, seg in zip(weights, segments)
+        ) / total
+        avg_logprob = sum(
+            w * float(seg.get("avg_logprob", 0.0)) for w, seg in zip(weights, segments)
+        ) / total
+        compression_ratio = max(float(seg.get("compression_ratio", 1.0)) for seg in segments)
+
+    rejected = None
+    if not text or no_speech_prob > STT_NO_SPEECH_THRESHOLD:
+        rejected = "no_speech"
+    elif (avg_logprob < STT_LOGPROB_THRESHOLD
+            or compression_ratio > STT_COMPRESSION_RATIO_THRESHOLD):
+        rejected = "low_confidence"
+
+    return {
+        "no_speech_prob": round(no_speech_prob, 3),
+        # -inf is not valid JSON; -99.0 says "no segment scored this clip".
+        "avg_logprob": -99.0 if avg_logprob == float("-inf") else round(avg_logprob, 3),
+        "compression_ratio": round(compression_ratio, 3),
+        "rejected": rejected,
+    }
+
+
+_COMPARE_STRIP_RE = re.compile(r"[\W_]+", re.UNICODE)
+
+
+def _comparable(text: str) -> str:
+    """Lower-case letters, digits and ideographs only, for fuzzy comparisons."""
+    return _COMPARE_STRIP_RE.sub("", (text or "").lower())
+
+
+def echoes_prompt(text: str, prompt: str) -> bool:
+    """True when the transcript is the initial prompt read back (once or repeated).
+
+    Whisper's best-known hallucination: given silence or faint noise it recites
+    the prompt it was primed with, and does so with a no_speech_prob that can
+    stay under the threshold.  A genuine short utterance such as the pet's name
+    is only a small part of the prompt and is not treated as an echo.
+    """
+    transcript, primed = _comparable(text), _comparable(prompt)
+    if not transcript or not primed:
+        return False
+    if primed in transcript:
+        return True
+    return difflib.SequenceMatcher(None, transcript, primed).ratio() >= 0.8
+
+
+def transcribe_file(model, audio_path: str, requested: str | None = None) -> dict:
+    """Transcribe one audio file: the single path used by every caller.
+
+    Returns ``{"text", "raw_text", "language", "confidence", "rejected"}``.
+    ``text`` is empty when the clip was rejected (``raw_text`` keeps what Whisper
+    wrote, for logs and the check script).
+    """
+    language = resolve_language(model, audio_path, requested)
+    options = transcribe_options(language)
+    result = model.transcribe(audio_path, **options)
+    text = (result.get("text") or "").strip()
+    detected = result.get("language") or language
+
+    confidence = assess_result(result)
+    rejected = confidence.pop("rejected")
+    if rejected is None and echoes_prompt(text, options.get("initial_prompt", "")):
+        rejected = "no_speech"   # the prompt read back = nobody spoke
+    logger.info("[STT] Recognition result (%s, rejected=%s): %s",
+                detected, rejected or "no", text)
+    return {
+        "text": "" if rejected else text,
+        "raw_text": text,
+        "language": detected,
+        "confidence": confidence,
+        "rejected": rejected,
+    }
 
 
 def _load_model():
@@ -357,18 +472,18 @@ def record_with_vad(
 
 
 def transcribe(audio: np.ndarray, sample_rate: int = 16000,
-               language: str = STT_LANGUAGE) -> str:
+               language: str | None = None) -> str:
     """
     Convert audio to text using Whisper.
 
     Parameters:
         audio: Audio data (float32 numpy array)
         sample_rate: Sample rate
-        language: "en" / "zh" force a language; "auto" (default) detects it
-                  among STT_LANGUAGES
+        language: "en" / "zh" force a language; "auto" detects it among
+                  STT_LANGUAGES; None (default) reads STT_LANGUAGE when called
 
     Returns:
-        str: Recognized text
+        str: Recognized text ("" when the clip was rejected as noise)
     """
     if len(audio) == 0:
         return ""
@@ -386,11 +501,7 @@ def transcribe(audio: np.ndarray, sample_rate: int = 16000,
 
     try:
         sf.write(tmp_path, audio, sample_rate)
-        resolved = resolve_language(model, tmp_path, language)
-        result = model.transcribe(tmp_path, **transcribe_options(resolved))
-        text = result["text"].strip()
-        logger.info("[STT] Recognition result (%s): %s", result.get("language") or resolved, text)
-        return text
+        return transcribe_file(model, tmp_path, language)["text"]
     finally:
         try:
             os.unlink(tmp_path)
@@ -400,7 +511,7 @@ def transcribe(audio: np.ndarray, sample_rate: int = 16000,
 
 def record_and_transcribe(
     duration: float | None = None,
-    language: str = STT_LANGUAGE,
+    language: str | None = None,
     mode: str = "manual",
     speech_wait_timeout: float | None = None,
 ) -> str:
@@ -409,7 +520,7 @@ def record_and_transcribe(
 
     Parameters:
         duration: Recording duration in seconds. Only used when mode="fixed"
-        language: Language code
+        language: Language code; None (default) reads STT_LANGUAGE when called
         mode: Recording mode
             - "manual" (default): press Enter to start/stop
             - "vad": auto-detect speech start/end (recommended)

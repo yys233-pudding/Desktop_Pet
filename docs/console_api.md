@@ -80,7 +80,7 @@ Validation rules (implemented in `console_state.update_settings`):
 | GET | `/app/decisions?limit=50` | none | `{"decisions":[record,...]}`, newest first |
 | GET | `/app/chat` | none | `{"history":[{"role","content",...},...]}` (reads server._chat_history) |
 | POST | `/app/chat/clear` | secret | Clears history and file, `{"code":200}` |
-| POST | `/app/say` | secret | `{"text": "...", "tone": "friendly"}` or `{"preset": "sit_60"}` (preset is one of the 12 play_voice keys; text comes from `_VOICE_TEXT` or the dynamic sitting text). Voice gate applies. Forwards to Pi `/speak` (attaches settings.tts voice/rate only when non-empty; a preset also sends `voice_key` so the Pi can play its pre-rendered clip when text, tone and profile match — see scripts/build_voice_library.py). Returns `{"code":200,"msg":"ok"}` or 502/403 |
+| POST | `/app/say` | secret | `{"text": "...", "tone": "friendly"}` or `{"preset": "sit_60"}` (preset is one of the 12 play_voice keys; text comes from `_VOICE_TEXT` or the dynamic sitting text). Voice gate applies. Forwards to Pi `/speak` (attaches settings.tts voice/rate only when non-empty; a preset also sends `voice_key` so the Pi can play its pre-rendered clip when text, tone and profile match — see scripts/build_voice_library.py; free text sends no key. No `language` is sent either, so the Pi reads it off the text). Returns `{"code":200,"msg":"ok"}` or 502/403 |
 | POST | `/app/control` | secret | `{"action":"forward"\|"backward"\|"left"\|"right"\|"stop"\|"emergency_stop", "duration":2.0, "speed":0.5}`. Movement obeys the move gate; stop/emergency_stop are always allowed. Forwards to Pi `/move` or `/stop`. Also supports B4 expressions: `{"action":"expression","type":"happy"\|"sad"\|"angry"\|"neutral"\|"tired"\|"warning"}` → forwards to Pi `/set_expression` (not subject to the move gate). Records one `source="manual"` decision (tool = the manual action) |
 | POST | `/app/simulate` | secret | E1 simulated injection, see below |
 | GET | `/app/emotion/history?hours=24` | none | `{"points":[{"ts","emotion","confidence","face_detected"},...]}` (≤ 2000 points) |
@@ -91,9 +91,33 @@ Validation rules (implemented in `console_state.update_settings`):
 | POST | `/app/health/run` | secret | A6: `{"checks":[{"name":"pi","ok":true,"detail":"...","latency_ms":12},...]}`. Checks: `pi` (GET PI_BASE/ with 3 s timeout), `llm` (minimal invoke, 10 s timeout), `tts` (edge-tts/pyttsx3 importable), `env` (OPENAI_API_KEY / OPENAI_BASE_URL / PET_SECRET not default / PI_BASE_URL) |
 | POST | `/app/report` | secret | D3: `{"period":"today"\|"week"}` → feeds usage/emotion/decision statistics to the LLM and generates an English summary in the current persona's voice, `{"code":200,"report":"..."}` (runs inside `srv._agent_lock` via to_thread, 30 s timeout) |
 | GET | `/app/export/{kind}` | none | D4: `kind ∈ decisions\|emotion\|usage\|chat`, returns `text/csv` (UTF-8 BOM, Excel-friendly), `Content-Disposition: attachment` |
-| POST | `/voice` | secret | (existing endpoint) B6 text chat uses it directly |
+| POST | `/voice` | secret | (existing endpoint) B6 text chat uses it directly. Body `{"text": "...", "language": "en"\|"zh"}`; `language` is optional (what `/transcribe` recognised — any other value is ignored) and reaches the chat prompt. Returns `{"code":200,"msg","speak_text","dialogue_ended","language","tts":{...},"action":{...}}`, plus `"voice_key"` when the action is `play_voice` with a non-empty message. The response's `language` is that of `speak_text` itself, not of the request |
+| POST | `/transcribe` | secret | (existing endpoint) the Pi's audio → text. Body `{"audio": "<base64 WAV>", "sample_rate": 16000}`. Returns `{"code":200,"text","language","confidence":{"no_speech_prob","avg_logprob","compression_ratio"},"rejected"}`. `rejected` is `null`, `"no_speech"` or `"low_confidence"`; whenever it is non-null `text` is `""`, so a hallucinated transcription never reaches the LLM. `language` may be `null` when detection failed. Voice gate applies |
 
-That is 18 routes under `/app/*` plus the reused `POST /voice`.
+That is 18 routes under `/app/*` plus the reused `POST /voice` and its
+recognition counterpart `POST /transcribe`.
+
+### Language (en / zh)
+
+One language travels the whole voice path, and each hop derives it again
+instead of trusting the previous one:
+
+1. **Recognition** — `/transcribe` detects the clip's language among
+   `STT_LANGUAGES` (en/zh) and returns it, together with the confidence scores
+   that decide `rejected`.
+2. **Reply** — the Pi passes that language to `/voice`, which adds it to the
+   chat prompt ("the current message was recognised as Chinese; reply in
+   Chinese"). The response's `language` is read off `speak_text`, because the
+   model is asked to comply but never trusted to have done so.
+3. **Speech** — the Pi forwards that language to its own `/speak`, which picks
+   the profile's voice for it (`edge_voice` / `edge_voice_zh`); a
+   console-selected voice that cannot pronounce the language is ignored rather
+   than left to mangle it. A request without `language` falls back to the
+   language of the text, so older builds keep working.
+
+The wake word follows the same idea: `VOICE_WAKE_PREFIX` holds comma-separated
+aliases (`Pip,皮普`), any of which opens a dialogue, and the Pi speaks its own
+canned lines ("Yes?" / "嗯？") in the language it heard last.
 
 ### GET /app/state response
 

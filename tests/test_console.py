@@ -195,6 +195,8 @@ def test_say_preset_forwards_text_to_pi(client, pi_calls):
     assert call["url"].endswith("/speak")
     assert call["json"]["text"].strip()          # non-empty spoken text
     assert call["json"]["tone"] == "friendly"
+    # A preset names a pre-rendered clip the Pi may already own
+    assert call["json"]["voice_key"] == "sit_60"
     # B8 prefs are empty by default → not sent at all
     assert "voice" not in call["json"] and "rate" not in call["json"]
 
@@ -212,6 +214,8 @@ def test_say_attaches_tts_prefs_when_set(client, pi_calls):
     assert pi_calls[0]["json"]["voice"] == "zh-CN-XiaoxiaoNeural"
     assert pi_calls[0]["json"]["rate"] == "+10%"
     assert pi_calls[0]["json"]["tone"] == "warning"
+    # Free text has no pre-rendered clip to point at
+    assert "voice_key" not in pi_calls[0]["json"]
 
 
 def test_say_rejects_unknown_preset(client, pi_calls):

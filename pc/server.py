@@ -46,6 +46,7 @@ from comm.auth import get_secret_headers, verify_secret, SECRET_HEADER
 from comm.vision_state import normalize_vision_snapshot
 from pc import console_state
 from pc.console import router as console_router
+from voice.dialogue import normalize_language, text_language
 
 load_dotenv()
 
@@ -62,10 +63,11 @@ def preview_agent_decision(state_str: str) -> dict:
     return _preview_agent_decision(state_str)
 
 
-def run_chat(text: str, history: list[dict], sensor_state: dict | None = None):
+def run_chat(text: str, history: list[dict], sensor_state: dict | None = None,
+             language: str | None = None):
     """Load the chat agent only when the voice endpoint is actually used."""
     from pc.agent import run_chat as _run_chat
-    return _run_chat(text, history, sensor_state)
+    return _run_chat(text, history, sensor_state, language)
 
 # ── Logging ─────────────────────────────────────────────────────────────────
 logging.basicConfig(
@@ -428,7 +430,9 @@ def _play_action_on_pi(action: dict) -> None:
         tone = action.get("args", {}).get("tone", "friendly")
         if tone not in _VALID_TONES:
             tone = "friendly"
-    payload = {"text": text[:500], "tone": tone}
+    # The Pi picks a voice that can pronounce the reminder; it would infer the
+    # same language from the text, but saying so keeps the two sides in step.
+    payload = {"text": text[:500], "tone": tone, "language": text_language(text)}
     payload.update(_tts_prefs())
     if tool == "play_voice":
         # Lets the Pi play its pre-rendered clip for this key when the text matches
@@ -688,7 +692,10 @@ async def voice_command(request: Request):
     Receive voice-recognized text and pass it to the Chat Agent with memory.
     Supports multi-turn conversation; the Agent can remember previous chat content and user state.
 
-    Body: {"text": "hello"}
+    Body: {"text": "hello", "language": "en" | "zh" (optional, from /transcribe)}
+    Returns the spoken reply plus "language" (the language of that reply, so the
+    Pi picks a voice that can pronounce it) and "voice_key" for a play_voice
+    action (the Pi may own a pre-rendered clip for it).
     """
     if not console_state.is_voice_enabled():
         return JSONResponse(status_code=403,
@@ -697,13 +704,15 @@ async def voice_command(request: Request):
     try:
         body = await request.json()
         text = body.get("text", "").strip()[:500]  # Truncate to prevent injection
+        # What the recogniser heard; anything we don't speak is dropped.
+        language = normalize_language(body.get("language"))
     except Exception as e:
         return JSONResponse(status_code=400, content={"code": 400, "msg": "Invalid JSON"})
 
     if not text:
         return JSONResponse(status_code=400, content={"code": 400, "msg": "text must not be empty"})
 
-    logger.info("[Server] Received voice input: %s", text)
+    logger.info("[Server] Received voice input (%s): %s", language or "unknown", text)
 
     try:
         with _chat_lock:
@@ -714,8 +723,12 @@ async def voice_command(request: Request):
         # reminder and a chat reply can't be decided (and spoken) in parallel
         async with _agent_lock:
             chat_started = time.monotonic()
+            # The language is only forwarded once the recogniser named one, so
+            # a caller that never sends it (the console's text chat) reaches
+            # the agent exactly as before.
             action, updated_history = await asyncio.to_thread(
-                run_chat, text, current_history, current_state
+                run_chat, text, current_history, current_state,
+                **({"language": language} if language else {})
             )
             chat_latency_ms = (time.monotonic() - chat_started) * 1000
 
@@ -755,16 +768,25 @@ async def voice_command(request: Request):
     logger.info("[Server] speak_text='%s' (tool=%s, tool_result='%s', llm_reply='%s')",
                 speak_text, tool, tool_result[:50], llm_reply[:50])
 
-    return JSONResponse(content={
+    payload = {
         "code": 200,
         "msg": "Chat complete",
         "speak_text": speak_text,
         "dialogue_ended": bool(action.get("dialogue_ended", True)),
+        # Read off the reply itself: the model is asked to answer in the user's
+        # language but is never trusted to have done so.
+        "language": text_language(speak_text),
         # Console voice/rate so the Pi dialogue loop speaks with the same voice
         # as sensor reminders; empty when nothing is selected.
         "tts": _tts_prefs(),
         "action": action,
-    })
+    }
+    if tool == "play_voice":
+        # Lets the Pi play its pre-rendered clip for this key when the text matches
+        key = (action.get("args") or {}).get("message")
+        if isinstance(key, str) and key:
+            payload["voice_key"] = key
+    return JSONResponse(content=payload)
 
 
 # ── Endpoint 5: Speech Recognition (receive audio, return text) ─────────────
@@ -774,7 +796,9 @@ async def transcribe_audio(request: Request):
     Receive audio recorded by Pi (base64 WAV), recognize with Whisper, return text.
 
     Body: {"audio": "<base64-encoded WAV data>", "sample_rate": 16000}
-    Returns: {"text": "recognized text"}
+    Returns: {"text": "recognized text", "language": "en", "confidence": {...},
+              "rejected": null | "no_speech" | "low_confidence"}
+    ``text`` is empty when the clip was rejected, so noise never reaches the LLM.
     """
     if not console_state.is_voice_enabled():
         return JSONResponse(status_code=403,
@@ -801,16 +825,20 @@ async def transcribe_audio(request: Request):
             tmp_path = f.name
             f.write(audio_bytes)
 
-        # Whisper recognition; language policy and decoding options live in voice/stt.py
+        # Whisper recognition; language policy, decoding options and confidence
+        # gating all live in voice/stt.py
         from voice import stt
-        model = stt._load_model()
-        language = stt.resolve_language(model, tmp_path)
-        result = model.transcribe(tmp_path, **stt.transcribe_options(language))
-        text = result["text"].strip()
-        detected = result.get("language") or language
+        result = stt.transcribe_file(stt._load_model(), tmp_path)
 
-        logger.info("[Server] STT recognized (%s): %s", detected, text)
-        return JSONResponse(content={"code": 200, "text": text, "language": detected})
+        logger.info("[Server] STT recognized (%s, rejected=%s): %s",
+                    result["language"], result["rejected"] or "no", result["raw_text"])
+        return JSONResponse(content={
+            "code": 200,
+            "text": result["text"],
+            "language": result["language"],
+            "confidence": result["confidence"],
+            "rejected": result["rejected"],
+        })
 
     except Exception as e:
         logger.error("[Server] STT failed: %s", e, exc_info=True)

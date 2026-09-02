@@ -24,8 +24,9 @@ def test_play_voice_action_sends_its_key_to_the_pi(monkeypatch):
     server._play_action_on_pi({"tool": "robot_speak", "args": {"text": "Hi", "tone": "normal"}, "result": "Hi"})
 
     assert sent == [
-        {"text": "Welcome back!", "tone": "friendly", "voice_key": "welcome"},
-        {"text": "Hi", "tone": "normal"},
+        {"text": "Welcome back!", "tone": "friendly", "language": "en",
+         "voice_key": "welcome"},
+        {"text": "Hi", "tone": "normal", "language": "en"},
     ]
 
 

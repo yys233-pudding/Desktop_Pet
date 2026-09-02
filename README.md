@@ -74,7 +74,7 @@ Sensor data (emotion / screen time / edge detection)
 
 | File | Purpose |
 |------|---------|
-| [voice/stt.py](voice/stt.py) | **Speech-to-Text (Whisper).** Supports 3 recording modes: manual (Enter key), VAD (auto-detect voice via energy threshold), fixed duration. Uses OpenAI Whisper local inference (default: `base` model, ~140MB). |
+| [voice/stt.py](voice/stt.py) | **Speech-to-Text (Whisper).** Supports 3 recording modes: manual (Enter key), VAD (auto-detect voice via energy threshold), fixed duration. Uses OpenAI Whisper local inference (default: `small` model, ~460MB). |
 | [voice/tts.py](voice/tts.py) | **Text-to-Speech.** Hybrid strategy: primary = `edge-tts` (Microsoft Azure cloud, good Chinese quality), fallback = `pyttsx3` (offline). Supports tone settings (normal/friendly/warning). Cross-platform playback (macOS/Windows/Linux). |
 
 #### 4. Communication — `comm/`
@@ -88,7 +88,7 @@ Sensor data (emotion / screen time / edge detection)
 | File | Purpose |
 |------|---------|
 | [pi/server.py](pi/server.py) | **Pi hardware server (port 8000).** FastAPI app exposing endpoints: `/speak` (TTS via edge-tts + sox using the `TTS_PROFILE` voice recipe, fallback to espeak-ng; plays a pre-rendered clip from `pi/voices` when the request's `voice_key` matches — see `scripts/build_voice_library.py`), `/move`, `/stop`, `/set_expression`, `/warn`, `/comfort`. Motor/GPIO control is TODO (currently returns success stubs). |
-| [pi/voice_loop.py](pi/voice_loop.py) | **Pi voice interaction loop.** Records audio via mic (VAD), sends WAV to PC `/transcribe` for Whisper STT, sends text to PC `/voice` for LLM decision, plays reply via Pi local `/speak`. Handles echo cancellation (pauses recording during TTS playback). |
+| [pi/voice_loop.py](pi/voice_loop.py) | **Pi voice interaction loop.** Records audio via mic (VAD), resamples it to 16 kHz and high-passes it before uploading the WAV to PC `/transcribe` for Whisper STT, sends text plus its recognized language to PC `/voice` for LLM decision, plays the reply via Pi local `/speak` in the reply's own language. Bilingual throughout: the wake word has English and Chinese aliases and its own canned lines follow the language last heard. Handles echo cancellation (pauses recording during TTS playback). |
 | [pi/requirements.txt](pi/requirements.txt) | Pi-specific dependencies (fastapi, uvicorn, edge-tts, pyttsx3, etc.) |
 
 #### 6. Tests & Utilities
@@ -379,7 +379,10 @@ TTS_PROFILE=baymax
 # TTS_VOICE=
 
 # Optional: Whisper model size (tiny/base/small)
-WHISPER_MODEL=base
+WHISPER_MODEL=small
+
+# Wake-word aliases, comma separated; any of them opens a dialogue
+VOICE_WAKE_PREFIX=Pip,皮普
 
 # Pi microphone/VAD settings (EMEET C950 example)
 VOICE_SAMPLE_RATE=48000
@@ -627,7 +630,7 @@ LLM-Pet-Test/
 
 | 文件 | 用途 |
 |------|------|
-| [voice/stt.py](voice/stt.py) | **语音转文字（Whisper）。** 支持 3 种录音模式：手动（回车控制）、VAD（基于能量阈值自动检测语音）、固定时长。使用 OpenAI Whisper 本地推理（默认 `base` 模型，约 140MB）。 |
+| [voice/stt.py](voice/stt.py) | **语音转文字（Whisper）。** 支持 3 种录音模式：手动（回车控制）、VAD（基于能量阈值自动检测语音）、固定时长。使用 OpenAI Whisper 本地推理（默认 `small` 模型，约 460MB）。 |
 | [voice/tts.py](voice/tts.py) | **文字转语音。** 混合策略：优先 `edge-tts`（微软 Azure 云端合成，中文效果好），降级到 `pyttsx3`（离线）。支持语气设置（普通/友好/警告）。跨平台播放（macOS/Windows/Linux）。 |
 
 #### 4. 通信模块 — `comm/`
@@ -641,7 +644,7 @@ LLM-Pet-Test/
 | 文件 | 用途 |
 |------|------|
 | [pi/server.py](pi/server.py) | **Pi 硬件服务器（端口 8000）。** FastAPI 应用，暴露端点：`/speak`（TTS：按 `TTS_PROFILE` 音色配置用 edge-tts + sox 合成，降级到 espeak-ng；请求带 `voice_key` 且与 `pi/voices` 里的预渲染片段匹配时直接播放，见 `scripts/build_voice_library.py`）、`/move`、`/stop`、`/set_expression`、`/warn`、`/comfort`。电机/GPIO 控制为 TODO（目前返回成功桩）。 |
-| [pi/voice_loop.py](pi/voice_loop.py) | **Pi 语音交互循环。** 麦克风录音（VAD），发送 WAV 到 PC `/transcribe` 做 Whisper STT，发送文字到 PC `/voice` 做 LLM 决策，通过 Pi 本地 `/speak` 播放回复。处理回声消除（TTS 播放时暂停录音）。 |
+| [pi/voice_loop.py](pi/voice_loop.py) | **Pi 语音交互循环。** 麦克风录音（VAD），重采样到 16 kHz 并做高通滤波后，发送 WAV 到 PC `/transcribe` 做 Whisper STT，把文字连同识别出的语言发送到 PC `/voice` 做 LLM 决策，通过 Pi 本地 `/speak` 用回复自身的语言播放。全程中英双语：唤醒词有中英两个别名，循环自己的固定话术也跟随最近听到的语言。处理回声消除（TTS 播放时暂停录音）。 |
 | [pi/requirements.txt](pi/requirements.txt) | Pi 端 Python 依赖（fastapi、uvicorn、edge-tts、pyttsx3 等）。 |
 
 #### 6. 测试与工具
@@ -929,7 +932,10 @@ TTS_PROFILE=baymax
 # TTS_VOICE=
 
 # 可选：Whisper 模型大小（tiny/base/small）
-WHISPER_MODEL=base
+WHISPER_MODEL=small
+
+# 唤醒词别名，逗号分隔；说出任意一个都会开启对话
+VOICE_WAKE_PREFIX=Pip,皮普
 
 # Pi 麦克风/VAD 设置（EMEET C950 示例）
 VOICE_SAMPLE_RATE=48000
