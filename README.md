@@ -87,7 +87,7 @@ Sensor data (emotion / screen time / edge detection)
 
 | File | Purpose |
 |------|---------|
-| [pi/server.py](pi/server.py) | **Pi hardware server (port 8000).** FastAPI app exposing endpoints: `/speak` (TTS via edge-tts with sox robot voice effects, fallback to espeak-ng), `/move`, `/stop`, `/set_expression`, `/warn`, `/comfort`. Motor/GPIO control is TODO (currently returns success stubs). |
+| [pi/server.py](pi/server.py) | **Pi hardware server (port 8000).** FastAPI app exposing endpoints: `/speak` (TTS via edge-tts + sox using the `TTS_PROFILE` voice recipe, fallback to espeak-ng; plays a pre-rendered clip from `pi/voices` when the request's `voice_key` matches — see `scripts/build_voice_library.py`), `/move`, `/stop`, `/set_expression`, `/warn`, `/comfort`. Motor/GPIO control is TODO (currently returns success stubs). |
 | [pi/voice_loop.py](pi/voice_loop.py) | **Pi voice interaction loop.** Records audio via mic (VAD), sends WAV to PC `/transcribe` for Whisper STT, sends text to PC `/voice` for LLM decision, plays reply via Pi local `/speak`. Handles echo cancellation (pauses recording during TTS playback). |
 | [pi/requirements.txt](pi/requirements.txt) | Pi-specific dependencies (fastapi, uvicorn, edge-tts, pyttsx3, etc.) |
 
@@ -372,8 +372,11 @@ PC_BASE_URL=http://<pc_ip>:8001
 # Shared secret (must match on both PC and Pi)
 PET_SECRET=desktop-pet-dev-secret-2026
 
-# Optional: TTS voice
-TTS_VOICE=zh-CN-XiaoxiaoNeural
+# Optional: voice recipe (rocky = current voice, baymax = calm sound-alike);
+# TTS_VOICE, if set, pins one edge-tts voice for every profile, so leave it unset
+# unless you really want to override the profile's voice.
+TTS_PROFILE=rocky
+# TTS_VOICE=
 
 # Optional: Whisper model size (tiny/base/small)
 WHISPER_MODEL=base
@@ -637,7 +640,7 @@ LLM-Pet-Test/
 
 | 文件 | 用途 |
 |------|------|
-| [pi/server.py](pi/server.py) | **Pi 硬件服务器（端口 8000）。** FastAPI 应用，暴露端点：`/speak`（TTS，优先 edge-tts + sox 机器人音效，降级到 espeak-ng）、`/move`、`/stop`、`/set_expression`、`/warn`、`/comfort`。电机/GPIO 控制为 TODO（目前返回成功桩）。 |
+| [pi/server.py](pi/server.py) | **Pi 硬件服务器（端口 8000）。** FastAPI 应用，暴露端点：`/speak`（TTS：按 `TTS_PROFILE` 音色配置用 edge-tts + sox 合成，降级到 espeak-ng；请求带 `voice_key` 且与 `pi/voices` 里的预渲染片段匹配时直接播放，见 `scripts/build_voice_library.py`）、`/move`、`/stop`、`/set_expression`、`/warn`、`/comfort`。电机/GPIO 控制为 TODO（目前返回成功桩）。 |
 | [pi/voice_loop.py](pi/voice_loop.py) | **Pi 语音交互循环。** 麦克风录音（VAD），发送 WAV 到 PC `/transcribe` 做 Whisper STT，发送文字到 PC `/voice` 做 LLM 决策，通过 Pi 本地 `/speak` 播放回复。处理回声消除（TTS 播放时暂停录音）。 |
 | [pi/requirements.txt](pi/requirements.txt) | Pi 端 Python 依赖（fastapi、uvicorn、edge-tts、pyttsx3 等）。 |
 
@@ -920,8 +923,10 @@ PC_BASE_URL=http://<PC的IP>:8001
 # 共享密钥（PC 和 Pi 必须一致）
 PET_SECRET=desktop-pet-dev-secret-2026
 
-# 可选：TTS 语音音色
-TTS_VOICE=zh-CN-XiaoxiaoNeural
+# 可选：音色配置（rocky = 现有音色，baymax = 平静缓慢的"大白"风格）；
+# 设置了 TTS_VOICE 会覆盖所有配置的音色，除非确实要强制指定，否则留空。
+TTS_PROFILE=rocky
+# TTS_VOICE=
 
 # 可选：Whisper 模型大小（tiny/base/small）
 WHISPER_MODEL=base

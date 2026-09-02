@@ -59,6 +59,13 @@ def test_profile_mismatch_bypasses_the_library(library, monkeypatch):
     assert _speak(voice_key="welcome").json()["engine"] == "fake"
 
 
+def test_tone_mismatch_bypasses_the_library(library):
+    """The manifest records the tone the clips were rendered with (friendly here)."""
+    response = client.post("/speak", json={"text": "Welcome back!", "tone": "warning", "voice_key": "welcome"})
+    assert response.json()["engine"] == "fake"
+    assert library["played"] == []
+
+
 def test_missing_clip_file_and_unknown_key_fall_back(library):
     (library["dir"] / "welcome.wav").unlink()
     assert _speak(voice_key="welcome").json()["engine"] == "fake"

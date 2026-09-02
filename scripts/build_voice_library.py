@@ -2,7 +2,8 @@
 
 The Pi's ``/speak`` endpoint plays a pre-rendered clip when the request carries a
 ``voice_key`` whose recorded text matches the text being spoken and the clip was
-rendered with the active ``TTS_PROFILE``; otherwise it synthesizes live as before.
+rendered with the same tone and the active ``TTS_PROFILE``; otherwise it synthesizes
+live as before.
 Pre-rendered clips remove the edge-tts network round-trip for the 12 ``play_voice``
 reminders (and any extra lines you add), which keeps demos snappy and offline-safe.
 
@@ -32,7 +33,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from voice.profiles import VoiceProfile, active_profile, edge_params, sox_command  # noqa: E402
+from voice.profiles import PROFILES, VoiceProfile, active_profile, edge_params, sox_command  # noqa: E402
 
 VOICE_KEY_RE = re.compile(r"^[a-z0-9_]{1,32}$")
 MANIFEST_NAME = "manifest.json"
@@ -120,6 +121,8 @@ def main(argv: list | None = None) -> int:
     parser.add_argument("--list", action="store_true", help="print keys and texts, render nothing")
     args = parser.parse_args(argv)
 
+    if args.profile and args.profile.strip().lower() not in PROFILES:
+        parser.error(f"unknown profile {args.profile!r}; choices: {sorted(PROFILES)}")
     profile = active_profile(args.profile)
     texts = collect_texts(args.extra)
 

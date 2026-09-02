@@ -29,6 +29,11 @@ logger = logging.getLogger(__name__)
 from voice.profiles import active_profile, edge_params
 
 
+def edge_kwargs(tone: str = "normal") -> dict:
+    """edge-tts parameters for a PC-side notice: the active profile's voice and pacing."""
+    return edge_params(active_profile(), tone)
+
+
 # ── edge-tts Async Implementation ───────────────────────────────────────────
 
 async def _speak_edge_async(text: str, tone: str = "normal") -> None:
@@ -39,7 +44,7 @@ async def _speak_edge_async(text: str, tone: str = "normal") -> None:
     except ImportError:
         raise ImportError("Please install edge-tts: pip install edge-tts")
 
-    communicate = edge_tts.Communicate(text=text, **edge_params(active_profile(), tone))
+    communicate = edge_tts.Communicate(text=text, **edge_kwargs(tone))
 
     # Save to temp file then play (more stable than streaming)
     with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as f:

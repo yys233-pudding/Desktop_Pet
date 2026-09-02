@@ -1,12 +1,21 @@
 """
-pi_server.py
+pi/server.py
 ============
-Server running on Raspberry Pi.
-Acts as an execution node (Hardware Executor), listening for HTTP commands from the PC
-(via mcp/executor.py) to control real hardware (play sound, control motors, change screen expressions, etc.).
+Server running on the Raspberry Pi.
+Acts as the execution node (hardware executor): it listens for HTTP commands from
+the PC (pc/tools.py, pc/server.py, pc/console.py) and drives the hardware
+(speech, motors, screen expressions).
 
 How to start:
-    uvicorn pi_server:app --host 0.0.0.0 --port 8000
+    python pi/start.py            # server + sensor push + voice loop
+    uvicorn pi.server:app --host 0.0.0.0 --port 8000   # server only
+
+Speech (/speak): the voice recipe (neural voice, pacing, sox effects, espeak-ng
+fallback) is the active TTS_PROFILE from voice/profiles.py. When the request
+carries a voice_key and a pre-rendered clip for it exists in the voice library
+(pi/voices or PET_VOICE_LIBRARY, built with scripts/build_voice_library.py) whose
+recorded text, tone and profile match, the clip is played instead of synthesizing;
+any mismatch falls back to live synthesis.
 
 Audio dependency installation (on Raspberry Pi OS):
     sudo apt update
@@ -267,12 +276,12 @@ def _load_manifest() -> dict:
     return _manifest_cache["data"]
 
 
-def library_clip(key: str, text: str) -> "str | None":
-    """Path of the pre-rendered clip for ``key`` if it matches ``text`` and the profile."""
+def library_clip(key: str, text: str, tone: str = "friendly") -> "str | None":
+    """Path of the pre-rendered clip for ``key`` if its text, tone and profile all match."""
     if not key or not _VOICE_KEY_RE.match(key):
         return None
     manifest = _load_manifest()
-    if manifest.get("profile") != active_profile().name:
+    if manifest.get("profile") != active_profile().name or manifest.get("tone") != tone:
         return None
     entry = (manifest.get("clips") or {}).get(key)
     if not isinstance(entry, dict) or (entry.get("text") or "").strip() != text.strip():
@@ -301,7 +310,7 @@ def handle_speak(req: SpeakRequest):
     with _speak_lock:
         # Pre-rendered clip first, but only when the request carries no voice/rate
         # override, so a console-selected voice is never silently ignored.
-        clip = library_clip(req.voice_key, req.text) if not (req.voice or req.rate) else None
+        clip = library_clip(req.voice_key, req.text, req.tone) if not (req.voice or req.rate) else None
         if clip:
             try:
                 _play_clip(clip)

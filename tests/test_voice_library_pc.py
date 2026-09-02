@@ -56,6 +56,14 @@ def test_builder_extra_lines_and_manifest(tmp_path):
                         "clips": {"bye": {"text": "Goodbye, see you soon.", "file": "bye.wav"}}}
 
 
+def test_builder_rejects_unknown_profile_instead_of_silently_rendering_rocky(capsys):
+    builder = _load_builder()
+    import pytest
+    with pytest.raises(SystemExit):
+        builder.main(["--list", "--profile", "baymex"])
+    assert "unknown profile" in capsys.readouterr().err
+
+
 def test_builder_rejects_bad_extra_lines(tmp_path):
     builder = _load_builder()
     bad = tmp_path / "bad.txt"
