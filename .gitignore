@@ -5,8 +5,11 @@ firmware/src/secrets.h
 *credentials*.json
 service_account*.json
 
-# Google Application Credentials (GCP service account)
-*.json
+# Runtime state written by the services (never source)
+chat_history.json
+pc/comm/.usage_state.json
+pc/vision/detections.json
+pc/vision/latest_emotion.json
 
 # ── Python ───────────────────────────────────────────────────────────────────
 __pycache__/
@@ -45,3 +48,6 @@ Thumbs.db
 
 # ── Console runtime data (local only, per privacy principle) ────────────────
 data/
+
+# ── Firmware build artifacts (PlatformIO restores lib_deps from platformio.ini) ──
+firmware/.pio/

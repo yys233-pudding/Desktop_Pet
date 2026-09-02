@@ -8,12 +8,6 @@ os.environ.setdefault("OPENAI_API_KEY", "test-key-not-real")
 from pc import agent
 
 
-def test_turn_around_phrases_are_robot_actions():
-    assert agent._is_robot_action_request("Turn around again.")
-    assert agent._is_robot_action_request("Spin around clockwise.")
-    assert agent._is_robot_action_request("原地转圈")
-
-
 def test_llm_gets_one_retry_when_it_only_narrates_movement(monkeypatch):
     calls = []
 

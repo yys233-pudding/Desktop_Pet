@@ -31,6 +31,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
@@ -501,15 +502,6 @@ def _build_agent(
     return graph.compile()
 
 
-def _build_direct_agent(prompt_provider: Callable[[], str], kind: str):
-    """Compile a single-step graph that cannot emit tool calls."""
-    graph = StateGraph(AgentState)
-    graph.add_node("llm", _make_direct_llm_node(prompt_provider, kind))
-    graph.add_edge(START, "llm")
-    graph.add_edge("llm", END)
-    return graph.compile()
-
-
 def _build_movement_agent():
     """Build a one-movement-only graph.
 
@@ -547,7 +539,6 @@ def _build_movement_agent():
 agent = _build_agent(_sensor_prompt, "sensor")
 chat_agent = _build_agent(_chat_prompt, "chat")
 movement_agent = _build_movement_agent()
-direct_chat_agent = _build_direct_agent(_chat_prompt, "chat")
 
 # ── Token Management: Chat History Truncator ───────────────────────────────
 # Automatically truncates by token count, keeping recent messages to prevent overflow
@@ -558,26 +549,6 @@ _trim_history = trim_messages(
     include_system=True,       # Keep system message
     start_on="human",          # First message after truncation must be a human message
 )
-
-
-import re
-
-_ROBOT_ACTION_RE = re.compile(
-    r"(?:"
-    r"向前走|前进|后退|倒退|左转|右转|转身|转一圈|原地转圈|停下|紧急停止|"
-    r"设置表情|换个表情|开心点|笑一个|打个招呼|"
-    r"提醒我|鼓励我|给我加油|用机器人说|朗读|"
-    r"\b(?:move|go)\s+(?:forwards?|back(?:wards?)?)\b|"
-    r"\bturn\s+(?:left|right|around)\b|\bspin\s+around\b|\b(?:emergency\s+)?stop\b|"
-    r"\bset\s+(?:the\s+)?expression\b|\b(?:say|speak|greet|remind|encourage)\b"
-    r")",
-    flags=re.IGNORECASE,
-)
-
-
-def _is_robot_action_request(text: str) -> bool:
-    """Return whether chat text explicitly requests a physical robot action."""
-    return bool(_ROBOT_ACTION_RE.search(text))
 
 
 _MOVEMENT_REQUEST_RE = re.compile(

@@ -1,13 +1,16 @@
 """
 pc/tools.py
 ===========
-All MCP tool definitions using LangGraph @tool decorator.
+All tool definitions the LangGraph agent can call (LangChain ``@tool``).
 
-Migration notes (2026-06-07):
-- Voice tools connected to voice/pet_speaker (library instant play + rocky real-time), no longer using old edge-tts
-- Added play_voice (pre-generated voice library)
-- Hardware tools (move/stop/expression/warn/comfort) connected to Pi's HTTP interface
-- LangGraph handles routing / validation / JSON parsing automatically; here we only write "what each tool does"
+- play_voice / robot_speak return the text to speak; pc/server.py forwards it
+  to the Pi's ``/speak`` endpoint (edge-tts + sox on the Pi, espeak-ng fallback).
+- Hardware tools (move_* / turn_* / stop / expression / warn / comfort) POST to
+  the Pi's HTTP endpoints with the shared-secret header.
+- Movement tools are gated by the console's move switch; stop_robot and
+  emergency_stop are never gated.
+- LangGraph handles routing / argument validation; each function body only
+  says "what the tool does".
 """
 
 import os
