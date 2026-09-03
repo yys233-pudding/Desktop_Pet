@@ -202,7 +202,14 @@ async def app_state():
         },
         "dnd_active": console_state.is_dnd_active(),
         "settings": settings,
+        "sequence": _sequence_snapshot(),
     }
+
+
+def _sequence_snapshot() -> dict:
+    """Forward the sequence executor's state to the console (header pill + future tabs)."""
+    from pc import sequence as sequence_mod
+    return sequence_mod.snapshot()
 
 
 # ── B1 / C1 / C2 / C3 / B8: settings ────────────────────────────────────────

@@ -479,6 +479,17 @@ async def _handle_fusion(source: str = "sensor") -> JSONResponse:
         fusion["usage"]["stale"],
     )
 
+    # Sequence-active gate: a multi-step behavior is running; sensor
+    # decisions must not interrupt it. edge_danger is handled inside the
+    # executor worker (it aborts and posts /stop itself), so we skip here
+    # unconditionally. Dedup/interval state is deliberately untouched so
+    # the same fusion can still trigger a fresh decision once the sequence
+    # ends.
+    from pc.sequence import is_sequence_active
+    if is_sequence_active():
+        logger.info("[Server] sequence active, decision skipped")
+        return JSONResponse(content={"code": 200, "msg": "sequence active, decision skipped"})
+
     # Do Not Disturb (C2): the sensor path stays silent, but the emergency
     # path is never blocked. Dedup/interval state is deliberately untouched so
     # the same state can still trigger a decision once DND ends.
@@ -688,6 +699,14 @@ async def voice_command(request: Request):
         return JSONResponse(status_code=403,
                             content={"code": 403, "msg": "voice disabled by privacy switch"})
 
+    # Sequence-active gate: refuse voice input while a multi-step behavior
+    # is running so it cannot be interrupted mid-execution. Pi handles 423
+    # by silently backing off (no TTS, no error message).
+    from pc.sequence import is_sequence_active
+    if is_sequence_active():
+        return JSONResponse(status_code=423,
+                            content={"code": 423, "msg": "busy executing sequence"})
+
     try:
         body = await request.json()
         text = body.get("text", "").strip()[:500]  # Truncate to prevent injection
@@ -770,6 +789,15 @@ async def transcribe_audio(request: Request):
     if not console_state.is_voice_enabled():
         return JSONResponse(status_code=403,
                             content={"code": 403, "msg": "voice disabled by privacy switch"})
+
+    # Sequence-active gate: skip STT while a sequence is running so we don't
+    # burn Whisper cycles on audio we cannot act on. The Pi voice loop will
+    # then see /voice return 423 and back off silently.
+    from pc.sequence import is_sequence_active
+    if is_sequence_active():
+        return JSONResponse(status_code=423,
+                            content={"code": 423, "msg": "busy executing sequence"})
+
     import base64
     import tempfile
 
@@ -817,6 +845,17 @@ async def transcribe_audio(request: Request):
                 os.unlink(tmp_path)
             except OSError:
                 pass
+
+
+# ── Sequence executor: manual abort ────────────────────────────────────────
+@app.post("/app/sequence/abort")
+async def abort_sequence():
+    """Manually abort a running sequence (called by the console Stop button).
+    Aborts at the next step boundary; motors in flight on Pi are not stopped
+    unless the calling page also issues a /stop."""
+    from pc import sequence as sequence_mod
+    ok = sequence_mod.abort_sequence(reason="manual")
+    return {"code": 200, "aborted": ok, "sequence": sequence_mod.snapshot()}
 
 
 # ── Load chat history at startup ───────────────────────────────────────────

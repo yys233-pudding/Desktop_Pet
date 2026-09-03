@@ -127,6 +127,18 @@ a:hover{text-decoration:underline}
 #chipDnd{display:none}
 #chipDnd.show{display:inline-flex}
 
+/* Sequence executor pill */
+.seqPill{display:none;align-items:center;gap:6px;background:var(--clay-soft);color:var(--brown);border:1px solid var(--clay-line);border-radius:999px;padding:4px 10px;font-size:12px;font-weight:600}
+.seqPill.show{display:inline-flex}
+.seqPill .seqAbort{cursor:pointer;background:var(--red);color:#fff;border:none;border-radius:8px;padding:2px 8px;font-size:11px;font-weight:700;letter-spacing:.5px}
+.seqPill .seqAbort:hover{background:#c0392b}
+
+/* Sequence decision step list (rendered in diary entries) */
+.seqSteps{margin-top:6px;padding:6px 10px;background:var(--card-2);border:1px solid var(--line-2);border-radius:8px;font-size:12px}
+.seqSteps summary{cursor:pointer;color:var(--ink-3);font-weight:600}
+.seqStepList{margin:6px 0 2px 18px;padding:0;display:flex;flex-direction:column;gap:4px}
+.seqStepList li{line-height:1.5}
+
 /* Emergency stop */
 .estop{
   background:var(--red);color:#fff;border:none;border-radius:14px;
@@ -569,6 +581,7 @@ footer .sep{margin:0 7px;opacity:.6}
         <span class="chip mute" id="chipLlm" title="LLM decision-chain status">Brain ● hasn't spoken</span>
         <span class="chip mute" id="chipEdge" title="Desk-edge infrared detection">Edge · unknown</span>
         <span class="chip warn" id="chipDnd" title="Do Not Disturb is on: sensor-triggered reminders are skipped">😴 Do Not Disturb<span class="mono" id="dndLeft"></span></span>
+        <span class="seqPill" id="chipSeq" title="Multi-step behavior in progress — voice and sensor decisions are paused until it finishes">🎬 <span id="seqName"></span> <span class="mono" id="seqProgress">0/0</span><button class="seqAbort" id="seqAbort" title="Abort the running sequence">Stop</button></span>
       </div>
       <div class="chips">
         <span class="chip tiny tap" id="chipSecret" title="Click to set the access key">🔑 <span id="secretText">Not paired</span></span>
@@ -1606,6 +1619,10 @@ footer .sep{margin:0 7px;opacity:.6}
       } else if (source === 'manual') {
         say = 'My human took the controls in the console: <b>' + U.esc(TOOL_CN[d.tool] || d.tool || 'unknown action') + '</b>.';
         if (d.tool === 'emergency_stop') { cls = ' danger'; say = 'My human slapped the emergency stop — I slammed the brakes on every wheel.'; }
+      } else if (source === 'chat_sequence') {
+        var name = (d.args && d.args.name) || 'sequence';
+        var total = (d.steps || []).length;
+        say = 'I ran a <b>' + U.esc(name) + '</b> sequence of ' + total + ' steps: ' + U.esc(out || d.result || '');
       } else {
         say = Diary.toolLine(d, out);
         if (d.tool === 'emergency_stop') cls = ' danger';
@@ -1617,6 +1634,7 @@ footer .sep{margin:0 7px;opacity:.6}
       if (source === 'simulate') tag = '<span class="tag">simulated</span>';
       else if (source === 'chat') tag = '<span class="tag chat">chat</span>';
       else if (source === 'manual') tag = '<span class="tag manual">manual</span>';
+      else if (source === 'chat_sequence') tag = '<span class="tag manual">sequence</span>';
 
       // the technical footnote always stays
       var ka = Diary.keyArg(d);
@@ -1630,6 +1648,21 @@ footer .sep{margin:0 7px;opacity:.6}
         '<span class="when">' + U.hhmm(d.ts) + '</span>' +
         '<div class="bubble">' +
           '<div class="say">' + say + tag + '</div>' +
+          (d.steps && d.steps.length
+            ? '<details class="seqSteps"><summary>' + d.steps.length + ' step' +
+              (d.steps.length === 1 ? '' : 's') + '</summary>' +
+              '<ol class="seqStepList">' +
+              d.steps.map(function (s) {
+                var icon = s.status === 'ok' ? '✅' : '❌';
+                return '<li>' + icon + ' <span class="mono">' + U.esc(s.tool) + '</span>' +
+                  (s.args && Object.keys(s.args).length
+                    ? ' <span class="hint mono">' + U.esc(JSON.stringify(s.args)) + '</span>'
+                    : '') +
+                  (s.latency_ms ? ' <span class="hint">' + U.thousand(s.latency_ms) + 'ms</span>' : '') +
+                  (s.result ? ' <div class="note">💬 ' + U.esc(s.result) + '</div>' : '') +
+                '</li>';
+              }).join('') + '</ol></details>'
+            : '') +
           '<div class="foot">' + foot + '</div>' +
         '</div></div>';
     },
@@ -1686,6 +1719,60 @@ footer .sep{margin:0 7px;opacity:.6}
     n.className = 'chip' + (cls ? ' ' + cls : '');
     n.textContent = text;
     if (title) n.title = title;
+  }
+
+  // Sequence-executor header pill. Shows current/total while running; auto-hides
+  // 2s after the sequence ends so the user sees a brief finish confirmation.
+  var _seqHideTimer = null;
+  function renderSeqPill(seqWrap) {
+    var pill = U.$('chipSeq');
+    if (!pill) return;
+    var nameEl = U.$('seqName');
+    var progEl = U.$('seqProgress');
+    var active = !!(seqWrap && seqWrap.active);
+    var seq = (seqWrap && seqWrap.sequence) || null;
+    if (active && seq) {
+      pill.classList.add('show');
+      if (nameEl) nameEl.textContent = seq.name || '';
+      if (progEl) {
+        var total = seq.total_steps || 0;
+        var current = Math.min((seq.current_step || 0) + 1, total);
+        progEl.textContent = total > 0 ? (current + '/' + total) : '...';
+      }
+      pill.title = seq.pre_speak
+        ? ('Running: ' + (seq.name || 'sequence') + ' · pre-speak: ' + seq.pre_speak)
+        : 'Multi-step behavior in progress';
+      if (_seqHideTimer) { clearTimeout(_seqHideTimer); _seqHideTimer = null; }
+    } else {
+      if (seq && (seq.status === 'completed' || seq.status === 'failed' || seq.status === 'aborted')) {
+        // Keep visible briefly so the user sees the outcome, then hide.
+        if (nameEl) nameEl.textContent = seq.name || '';
+        if (progEl) progEl.textContent = (seq.total_steps || 0) + '/' + (seq.total_steps || 0);
+        pill.classList.add('show');
+        pill.title = (seq.name || 'sequence') + ' · ' + seq.status + (seq.abort_reason ? ' (' + seq.abort_reason + ')' : '');
+        if (!_seqHideTimer) {
+          _seqHideTimer = setTimeout(function () {
+            pill.classList.remove('show');
+            _seqHideTimer = null;
+          }, 2000);
+        }
+      } else {
+        pill.classList.remove('show');
+      }
+    }
+  }
+
+  // Wire the abort button once. Posts to /app/sequence/abort, then refreshes state.
+  function wireSeqAbort() {
+    var btn = U.$('seqAbort');
+    if (!btn || btn._wired) return;
+    btn._wired = true;
+    btn.addEventListener('click', function () {
+      btn.disabled = true;
+      API.post('/app/sequence/abort', {}, { timeout: 5000 })
+        .then(function () { setTimeout(function () { btn.disabled = false; }, 800); })
+        .catch(function () { btn.disabled = false; });
+    });
   }
 
   function renderHead(st) {
@@ -1749,6 +1836,9 @@ footer .sep{margin:0 7px;opacity:.6}
       var left = until - Date.now() / 1000;
       U.text('dndLeft', (st.dnd_active && left > 0) ? ' · ' + U.dur(left) + ' left' : '');
     }
+
+    // Sequence executor
+    renderSeqPill(st && st.sequence);
   }
 
   /* ================================================================== *
@@ -2695,7 +2785,9 @@ footer .sep{margin:0 7px;opacity:.6}
       var path = (d && d.path) || [];
       var tools = [];
       path.forEach(function (n) {
-        if (n && n !== 'llm' && n !== 'START' && n !== 'END' && tools.indexOf(n) < 0) tools.push(n);
+        if (n && n !== 'llm' && n !== 'START' && n !== 'END' &&
+            n !== 'sequence_executor' &&
+            tools.indexOf(n) < 0) tools.push(n);
       });
       var hasDecision = !!d;
       var usedTools = tools.length > 0;
@@ -2993,6 +3085,7 @@ footer .sep{margin:0 7px;opacity:.6}
     initHotkeys();
     registerJobs();
     Poller.start();
+    wireSeqAbort();
 
     // First paint: settings land first (name / persona / thresholds / three switches),
     // then the state poller takes over

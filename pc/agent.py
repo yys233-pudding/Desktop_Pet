@@ -324,7 +324,46 @@ If play_voice or robot_speak was selected, do not call set_expression afterward.
 
 If no meaningful action is possible, call noop(), then provide a short final response.
 
-Remember: exactly one tool initially, then final text with zero additional tool calls.
+============================================================
+6. MULTI-STEP BEHAVIORS
+
+When the user asks for a behavior that naturally decomposes into several
+physical or expressive actions in a row — for example "dance", "do a workout",
+"patrol the desk", "celebrate", "wake up routine", "stretch" — call
+execute_sequence ONCE and put the whole choreography inside it.
+
+Format:
+- actions: ordered list of {tool, args, [on_error]} entries.
+- Allowed tools: set_expression, move_forward, move_backward, turn_left,
+  turn_right, turn_around, stop_robot, play_voice, robot_speak.
+- Do NOT include emergency_stop, noop, warn_user, or comfort_user inside a
+  sequence — emergency_stop is reserved for sensor-driven danger, the rest
+  are sensor-path concepts.
+- pre_speak and post_speak are optional one-sentence English lines spoken
+  before and after the choreography.
+- Default on_error is "abort": the first failure terminates the sequence.
+  Only set on_error="continue" on a step if the user explicitly wants the
+  sequence to keep going no matter what.
+- This must be the ONLY tool you call in your initial response. Do not also
+  call move_forward, set_expression, etc. in the same turn — the sequence
+  tool represents all of those steps.
+
+The sequence runs to completion (or aborts on failure / edge danger) without
+interruption by sensor uploads or new voice input. You will not see any
+further tool results until the user speaks again.
+
+Example — "dance":
+
+  execute_sequence(actions=[
+    {"tool": "set_expression", "args": {"type": "happy"}},
+    {"tool": "move_forward",   "args": {"duration": 1.5, "speed": 0.7}},
+    {"tool": "move_backward",  "args": {"duration": 1.5, "speed": 0.7}},
+    {"tool": "turn_left",      "args": {"duration": 1.0, "speed": 0.6}},
+    {"tool": "turn_right",     "args": {"duration": 1.0, "speed": 0.6}},
+    {"tool": "set_expression", "args": {"type": "neutral"}},
+  ], name="dance", pre_speak="Watch me dance!", post_speak="That was fun!")
+
+Remember: exactly one tool initially, then final text with zero additional tool calls. The one tool may be execute_sequence for multi-step behaviors.
 """.strip()
 
 

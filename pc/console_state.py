@@ -390,9 +390,14 @@ def record_decision(
     note: str = "",
     suppressed: bool = False,
     suppress_reason: str = "",
+    steps: list[dict] | None = None,
 ) -> dict:
     """Append one decision to the ring buffer (last 50) and decisions.jsonl.
-    source: "sensor" | "chat" | "simulate" | "manual"."""
+    source: "sensor" | "chat" | "simulate" | "manual" | "chat_sequence".
+
+    steps: optional per-step detail (used by the sequence executor to attach
+    the per-tool breakdown under the single aggregate decision row).
+    """
     global _decision_seq
     action = action or {}
     with _lock:
@@ -412,6 +417,8 @@ def record_decision(
             "suppress_reason": suppress_reason,
             "note": note,
         }
+        if steps is not None:
+            record["steps"] = steps
         _decisions.append(record)
     _append_jsonl(DECISIONS_FILE, record)
     return record

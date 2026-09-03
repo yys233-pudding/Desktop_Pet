@@ -283,6 +283,11 @@ def chat(text: str) -> dict:
                 "reply": speak_text,
                 "dialogue_ended": bool(data.get("dialogue_ended", True)),
             }
+        if resp.status_code == 423:
+            # Robot is mid-sequence. Back off silently — wake-word loop stays
+            # open and the user can speak again after the sequence ends.
+            print("  ⏳ Chat busy (sequence running), skipping reply")
+            return {"reply": "", "dialogue_ended": True}
         print(f"  ❌ Chat error HTTP {resp.status_code}: {resp.text[:100]}")
         return {}
     except requests.RequestException as e:

@@ -12,7 +12,7 @@ Migration notes (2026-06-07):
 
 import os
 import sys
-from typing import Literal
+from typing import Any, Literal
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import requests
@@ -338,6 +338,81 @@ def comfort_user(emotion: str) -> str:
     return f"comforting user ({emotion})" if ok else f"FAILED: {msg}"
 
 
+# ── Sequence Executor Tool (chat-only) ──────────────────────────────────────
+
+@tool
+def execute_sequence(
+    actions: list[dict],
+    name: str = "",
+    pre_speak: str = "",
+    post_speak: str = "",
+) -> str:
+    """Run a multi-step behavior plan in one uninterruptible burst.
+
+    Use this tool when the user asks for a behavior that naturally decomposes
+    into several physical or expressive actions in a row — for example:
+    "dance", "do a workout", "patrol the desk", "celebrate", "wake up routine",
+    "stretch", or any choreographed sequence. The actions run serially in the
+    background and cannot be interrupted by sensor uploads or new voice input.
+    Emergency stop (edge danger) still aborts the sequence immediately.
+
+    PARAMETERS:
+    - actions: ordered list of step dicts. Each step has the form
+        {"tool": "<tool_name>", "args": {...}, "on_error": "abort"|"continue"}
+      Valid tool names are: set_expression, move_forward, move_backward,
+      turn_left, turn_right, turn_around, stop_robot, play_voice, robot_speak.
+      `emergency_stop`, `noop`, `warn_user`, `comfort_user` are NOT allowed
+      inside a sequence.
+      Default `on_error` is "abort": the first failure terminates the whole
+      sequence. Set "continue" on a specific step when the user explicitly
+      wants the sequence to keep going no matter what.
+    - name: short human-readable label (e.g. "dance"). Used by the console.
+    - pre_speak: optional short English sentence spoken BEFORE the sequence
+      runs (e.g. "Watch me dance!"). Keep to one sentence.
+    - post_speak: optional short English sentence spoken AFTER the sequence
+      completes cleanly (e.g. "That was fun!"). Not spoken on failure.
+
+    IMPORTANT: this must be the ONLY tool you call in your initial response.
+    Do not also call move_forward, set_expression, etc. in the same turn —
+    the sequence tool represents all of those steps.
+    """
+    # Late import keeps tools.py importable without pc.sequence wired up.
+    from pc.sequence import start_sequence as _start_sequence, SEQUENCE_ALLOWED_TOOLS, get_max_steps
+
+    if not isinstance(actions, list) or not actions:
+        return "FAILED: actions must be a non-empty list"
+    max_steps = get_max_steps()
+    if len(actions) > max_steps:
+        return f"FAILED: actions length {len(actions)} exceeds max {max_steps}"
+    for i, step in enumerate(actions):
+        if not isinstance(step, dict):
+            return f"FAILED: actions[{i}] must be a dict"
+        tool_name = step.get("tool")
+        if tool_name not in SEQUENCE_ALLOWED_TOOLS:
+            return (
+                f"FAILED: actions[{i}] tool '{tool_name}' not allowed in sequence; "
+                f"allowed: {sorted(SEQUENCE_ALLOWED_TOOLS)}"
+            )
+        args = step.get("args")
+        if args is not None and not isinstance(args, dict):
+            return f"FAILED: actions[{i}] args must be a dict"
+        on_error = step.get("on_error", "abort")
+        if on_error not in ("abort", "continue"):
+            return f"FAILED: actions[{i}] on_error must be 'abort' or 'continue'"
+
+    result = _start_sequence({
+        "name": name,
+        "pre_speak": pre_speak,
+        "post_speak": post_speak,
+        "actions": actions,
+    })
+
+    if not result.get("accepted"):
+        return f"FAILED: {result.get('error', 'unknown')}"
+
+    return f"sequence accepted: {result.get('steps', len(actions))} steps"
+
+
 # ── Tool List (registered with Agent) ───────────────────────────────────────
 all_tools = [
     play_voice, robot_speak, noop,
@@ -345,4 +420,9 @@ all_tools = [
     move_forward, move_backward, turn_left, turn_right, turn_around,
     stop_robot, emergency_stop,
     warn_user, comfort_user,
+    execute_sequence,
 ]
+
+# Lookup table used by the sequence executor to dispatch steps directly,
+# without going through the LangGraph tool node. Keyed by LangChain tool name.
+_tools_by_name: dict[str, Any] = {t.name: t for t in all_tools}
