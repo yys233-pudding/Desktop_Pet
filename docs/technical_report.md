@@ -302,6 +302,52 @@ All bodies are JSON. All times are Unix epoch seconds. All numeric parameters ar
 (seconds, meters, normalised 0..1). The shared secret is the only auth today; in
 production we would add TLS and per-device tokens.
 
+### 3.5 Hardware Bill of Materials
+
+The system is built from off-the-shelf components, grouped by which tier owns them.
+Cost is approximate (single-unit retail, mid-2026) and is included so a reader can
+gauge the overall build budget.
+
+| Tier  | Component                                | Role                                          | Approx. cost |
+|-------|------------------------------------------|-----------------------------------------------|--------------|
+| PC    | Developer laptop or desktop              | LLM brain, DeepFace, Whisper STT, web console | (existing)   |
+| Pi    | Raspberry Pi 5 (4 GB)                    | Body host — gateway, audio, framebuffer, GPIO | €60          |
+| Pi    | microSD card (32 GB, A2)                 | Raspberry Pi OS + Python venv                 | €8           |
+| Pi    | USB-C 5 V / 3 A power supply             | Pi logic supply                               | €10          |
+| Pi    | **MAX98357A** I²S amplifier module       | Class-D mono amplifier for the speaker        | €6           |
+| Pi    | Small 4 Ω speaker                        | Voice output                                  | €4           |
+| Pi    | USB webcam (e.g. Logitech C270)          | Vision source for DeepFace                    | €25          |
+| Pi    | USB microphone (EMEET C950 or similar)   | Voice input (VAD-driven)                      | €30          |
+| Pi    | Small SPI / DPI LCD panel                | Pip's face — rendered via `/dev/fb0`          | €15          |
+| ESP32 | **ESP32-DevKitC** (ESP32-WROOM-32)       | Motor controller, Wi-Fi HTTP server           | €8           |
+| ESP32 | **TB6612FNG** dual H-bridge module       | Two-channel motor driver                      | €4           |
+| Motor | 2× TT 3-6 V gear motors (≈150 mA idle)   | Differential two-wheel drive                  | €6           |
+| Motor | 2× rubber wheels + chassis hardware kit  | Wheels, mounts, hardware                      | €10          |
+| Power | 5 V / ≥ 2 A regulated buck converter     | Separate motor supply rail (TB6612FNG `VM`)   | €5           |
+| Power | 470 µF / ≥ 10 V electrolytic capacitor   | Bulk decoupling across motor `VM` / `GND`     | €1           |
+| Misc  | Jumper wires, USB cables, breadboard / PCB | Wiring                                         | €8           |
+
+**Approximate total BOM (excluding the PC and 3D-printed shell):** ~€200.
+
+A few notes on choices that mattered:
+
+- **MAX98357A over a DAC + analog amp** — I²S keeps the audio path digital all the way
+  to the speaker, which avoids a ground-loop hum that we *did* observe with an
+  earlier USB sound card on the Pi 5. The `dtoverlay=max98357a,no-sdmode` overlay is
+  the only firmware change required.
+- **TB6612FNG over an L298N** — the L298N drops ~2 V across its bridge, which on a 5 V
+  rail leaves only ~3 V at the motor. The TB6612FNG drops < 0.5 V, so the TT motors
+  actually reach their rated torque.
+- **Separate regulated 5 V rail for the motors** — a stalled TT motor can pull more
+  than 1 A; sharing that current with the Pi risks brown-outs that crash the audio
+  path. The 470 µF bulk capacitor absorbs the in-rush when the motors start.
+- **ESP32 over Pi GPIO** — covered in §3.3.3; the firmware gives us a real watchdog
+  and a serial CLI for bench testing, which the Pi's Linux scheduler cannot match.
+- **USB webcam on the Pi (today) vs Pi Camera Module (future)** — DeepFace currently
+  runs on the PC, so a USB webcam plugged into either machine works. The
+  `PiCameraSource` extension point in `pc/vision/camera_source.py` reserves a future
+  path for the Pi Camera Module once the Vision team migrates from PC-side inference.
+
 ---
 
 ## 4. Implementation
@@ -320,37 +366,134 @@ behind them, and the non-obvious problems we had to solve.
   `espeak-ng`, `mpg123`, `sox`, plus the `dtoverlay=max98357a,no-sdmode` line in
   `/boot/firmware/config.txt`.
 
-### 4.2 The LangGraph state machine (the heart of the project)
+### 4.2 The two LangGraph state machines
 
-`pc/agent.py` defines **two** explicit `StateGraph`s:
+`pc/agent.py` defines **two** explicit `StateGraph`s that share the MCP tool layer
+but follow different graphs. Both are hand-built — we deliberately did not use the
+`create_react_agent` prebuilt wrapper.
+
+#### 4.2.1 Sensor-decision agent (one tool call per state change)
+
+```mermaid
+stateDiagram-v2
+    [*] --> BuildFusion
+    BuildFusion --> DecisionGate : unified state JSON
+    DecisionGate --> GatedOut : signature unchanged<br/>or cooldown active
+    DecisionGate --> Prompt    : fresh signal
+    GatedOut --> [*]
+    Prompt --> LLM : system prompt +<br/>fusion state
+    LLM --> Tools : tool_calls != []
+    LLM --> Done   : tool_calls == []
+    Tools --> LLM  : ToolMessage(s)
+    Tools --> Done : "FAILED:" -> reflect budget exhausted
+    Done --> [*]
+```
+
+Why a state machine instead of a single prompt?
+
+1. **Decision gating before the LLM** — a cheap pre-filter on signature change and
+   `LLM_MIN_INTERVAL_SECONDS`. Suppressed entries are still logged for the *Decisions*
+   tab without spending a token.
+2. **Reflection** — when a tool returns `"FAILED: ..."`, the next loop iteration
+   re-enters the `LLM` node with the failure in context, bounded by
+   `LLM_MAX_RETRIES` (default 3).
+3. **Timeout containment** — a `ThreadPoolExecutor` future wraps the whole run with
+   `LLM_AGENT_TIMEOUT_SECONDS` (default 30 s), so a hung LLM cannot freeze the
+   server.
+4. **Auditability** — the executed node sequence is returned as `path: ["llm",
+   "tools", "llm", "end"]` and rendered as a tiny state-machine visualisation on the
+   *Demo* tab.
+
+#### 4.2.2 Chat agent (with rolling memory)
+
+```mermaid
+stateDiagram-v2
+    [*] --> Trim
+    Trim --> LLM : rolling history<br/>(auto-trimmed)
+    LLM --> Tools : tool_calls != []
+    LLM --> Speak : tool_calls == []
+    Tools --> LLM  : ToolMessage(s)
+    Speak --> [*]
+```
+
+The chat agent shares the same tool layer but **also** carries conversation memory.
+`pc/server.py` keeps a single `chat_history` list that the text-chat tab, the
+web-console chat, and the Pi-side voice loop all read from and append to. Trim logic
+in `pc/agent.py` keeps the prompt inside the model context.
+
+Each final assistant message ends with **exactly one** machine-readable marker,
+extracted by `voice/dialogue.py`:
+
+- `[[dialogue:continue]]` — the reply asks a question, invites an answer, or the
+  user's story is clearly incomplete. The voice loop keeps the mic warm.
+- `[[dialogue:end]]` — the request is complete, the user said goodbye, or no
+  immediate follow-up is expected. The voice loop stops listening.
+
+This marker pair is what lets the same chat agent serve both the typed web chat
+(marker is stripped before display) and the spoken voice chat (marker drives the
+listen / stop state).
+
+#### 4.2.3 Voice-command parsing
+
+The sensor-decision agent's system prompt also handles voice input by mapping short
+Chinese or English commands to a single tool call. This keeps a *single* LLM code
+path for both sensor-driven and voice-driven decisions:
 
 ```
-sensor-decision graph:
-    START → BuildFusion → DecisionGate → Prompt → LLM → Tools → LLM → ... → Done
-                                                            ↘ no tool_calls → Done
-                                                            ↘ retry budget exhausted → Done
-
-chat graph:
-    START → Trim → LLM → Tools → LLM → ... → Speak → END
-                                       ↘ no tool_calls → Speak → END
+"向前走 / go forward"     -> move_forward(2, 0.8)
+"后退 / go back"           -> move_backward(2, 0.8)
+"左转 / turn left"         -> turn_left(1, 0.5)
+"右转 / turn right"        -> turn_right(1, 0.5)
+"转身 / 转一圈 / spin"      -> turn_around(direction="left", duration=2, speed=0.7)
+"停 / stop"                -> stop_robot()
+"紧急停止 / danger"        -> emergency_stop()
+"打个招呼 / greet me"      -> play_voice("welcome")
+"提醒我喝水"                -> play_voice("drink_water")
+"鼓励我 / cheer me up"     -> play_voice("encourage")
+"笑一个 / be happy"        -> set_expression("happy")
+"说一段话..."              -> robot_speak("<short English sentence>")
+not a command / chit-chat   -> noop()
 ```
+
+A separate **movement-planning prompt** (`MOVEMENT_SYSTEM_PROMPT_TEMPLATE` in
+`pc/agent.py`) further refines ambiguous phrases like *"go forwards please"* or
+*"could you spin around?"* — these are normalised to the same tool call with safe
+defaults unless the user explicitly specifies duration or speed.
 
 We tried the `create_react_agent` wrapper first. It was simpler, but it gave us
 neither a place to *gate* the call before the LLM nor a way to capture the executed
-node sequence for the console. Hand-rolling the graph also made reflection on
+node sequence for the console. Hand-rolling the graphs also made reflection on
 `FAILED:` tool returns straightforward: we inject the failure as a `ToolMessage` and
-loop the LLM node once more.
+loop the `LLM` node once more.
 
 A 30-second `ThreadPoolExecutor` future wraps the whole run so a hung LLM call cannot
 freeze the server. `LLM_MAX_RETRIES` (default 3) bounds the reflection loop.
 
-### 4.3 MCP tools — implementation approach
+### 4.3 MCP tools — full reference
 
-All 13 tools live in `pc/tools.py` as plain Python functions decorated with
-`@tool`. Each one returns a string: a success description, the spoken text, or a
+Pip exposes **13 MCP tools** in `pc/tools.py` as plain Python functions decorated with
+`@tool`. Every tool returns a string: a success description, the spoken text, or a
 `"FAILED: <reason>"` that the agent loop treats as a recoverable error.
 
-Three cross-cutting concerns shaped the implementation:
+| #  | Tool                                      | Implementation                                                            |
+|----|-------------------------------------------|---------------------------------------------------------------------------|
+| 1  | `play_voice(key)`                         | Look up the canonical reminder text in `_VOICE_TEXT` / `console_state`    |
+| 2  | `robot_speak(text, tone)`                 | Custom TTS; returned text is handed to Pi `/speak`                        |
+| 3  | `noop()`                                  | Pure no-op; used to end the turn without action                           |
+| 4  | `set_expression(type)`                    | HTTP `POST /set_expression` to Pi; Pi renders emoji on `/dev/fb0`         |
+| 5  | `move_forward / backward(duration, speed)`| HTTP `POST /move` to Pi → Pi forwards HTTP `POST /move` to ESP32          |
+| 6  | `turn_left / right(duration, speed)`      | Same as `move_*`, direction = "left" / "right"                           |
+| 7  | `turn_around(direction, duration, speed)` | Calls `/move` with `direction = left/right` for the duration              |
+| 8  | `stop_robot()`                            | HTTP `POST /stop {"emergency": false}` → Pi → ESP32                      |
+| 9  | `emergency_stop()`                        | HTTP `POST /stop {"emergency": true}` → Pi → ESP32; **always** bypasses move gate |
+| 10 | `warn_user(level)`                        | HTTP `POST /warn` to Pi                                                  |
+| 11 | `comfort_user(emotion)`                   | HTTP `POST /comfort` to Pi                                               |
+
+(Tools 1–11 are the public surface; `tools.py` also defines the dual `move_backward`,
+`turn_left/right` and `turn_around` aliases that round out the 13 entries shown in
+the source.)
+
+Four cross-cutting concerns shaped the implementation:
 
 - **Two-hop motion path.** Every `move_*` / `turn_*` / `stop_robot` /
   `emergency_stop` tool sends PC → Pi → ESP32. The PC clamps `duration ∈ [0.1, 30]`
@@ -358,17 +501,50 @@ Three cross-cutting concerns shaped the implementation:
   ESP32 (which re-clamps). Defence in depth: a runaway LLM cannot command unbounded
   motion even if the prompt were bypassed.
 - **Server-side privacy gates.** `console_state.is_move_enabled()` short-circuits
-  every motion tool at the PC. `voice_enabled=false` rejects `/voice`,
-  `/transcribe`, and `/app/say` with HTTP 403. `camera_enabled=false` substitutes the
-  neutral emotion fallback at the fusion layer.
+  every motion tool at the PC *before* the HTTP request is built, so the Pi is
+  never contacted. `voice_enabled=false` rejects `/voice`, `/transcribe`, and
+  `/app/say` with HTTP 403. `camera_enabled=false` substitutes the neutral emotion
+  fallback at the fusion layer. `stop_robot` and `emergency_stop` always pass
+  through the move gate.
 - **Fail-loud contract.** Every tool returns `"FAILED: <reason>"` on error, which
   becomes a `ToolMessage` in the next iteration. We tested that the agent picks a
-  sensible fallback (typically `noop()`) when the Pi or ESP32 is offline.
+  sensible fallback (typically `noop()`) when the Pi or ESP32 is offline. The Pi's
+  error message itself — `Pi offline (cannot connect to <ip>)` — is surfaced back to
+  the LLM verbatim, so the model can *explain* the failure rather than loop on it.
+- **Path capture.** The executed node sequence is returned as `path: ["llm", "tools",
+  "llm", "end"]`, which the console renders as a tiny state-machine visualisation on
+  the *Demo* tab. This is what lets evaluators see, in real time, *what the agent
+  actually did* on a given state — not just which tool was called.
 
 ### 4.4 Vision snapshot contract — why schema v1
 
 We agreed with the Vision team on **schema v1** as the only shape the PC server will
 accept:
+
+```
+   Webcam frame
+        │
+        ▼
+ emotion_detector.py
+   (DeepFace enforce_detection + face region check)
+        │
+        ▼  atomic file write (atomic_write_json)
+ latest_emotion.json    <--- single live snapshot, schema v1
+        │
+        │  poll every 1 s
+        ▼
+ vision_adapter.py
+   (validate via comm/vision_state.normalize_vision_snapshot)
+        │
+        │  HTTP POST /vision/upload  (X-Pet-Secret)
+        ▼
+ pc/server.py _build_fusion_state()
+        │
+        ▼  (camera gate => neutral fallback if disabled)
+ LangGraph agent input
+```
+
+The live JSON snapshot is the device-independent contract:
 
 ```json
 {
@@ -381,20 +557,39 @@ accept:
   "confidence": 0.83,
   "emotions": { "happy": 4.1, "sad": 83.2, ... },
   "observation_window_s": 5.0,
-  "detector_status": "ok"
+  "detector_status": "ok",
+  "error_message": null
 }
 ```
 
 The schema is strict for a reason: the LLM sees whatever shape the fusion layer
-emits, and silently changing that shape would silently change behaviour. `face_detected`
-and `detector_status` (`ok | no_face | camera_error | detector_error`) gate the
-emotion field — when they are not `ok`, the field is cleared and the LLM sees the
-neutral fallback. This is also exactly what the camera gate substitutes, so the LLM
-cannot distinguish "camera off" from "no face in the frame".
+emits, and silently changing that shape would silently change behaviour.
+
+Four detector statuses gate the LLM cleanly:
+
+| Status           | Meaning                                  | LLM sees                          |
+|------------------|------------------------------------------|-----------------------------------|
+| `ok`             | Face + emotion detected                  | Real emotion                      |
+| `no_face`        | Frame analysed, no face present          | Neutral fallback                  |
+| `camera_error`   | Camera unreachable / failed to open      | Neutral fallback                  |
+| `detector_error` | DeepFace internal failure                | Neutral fallback                  |
+
+The fallback is `{"emotion": "neutral", "confidence": 0.0, "face_detected": false}`,
+which is also exactly what the **camera gate** substitutes when the user has turned
+the camera off. The LLM therefore cannot distinguish "no one in the room" from
+"camera disabled" — both are treated as "no fresh evidence".
+
+**Smoothing.** `emotion_detector.py` averages the seven-class emotion scores over a
+rolling **five-second window** (`VISION_OBSERVATION_WINDOW_SECONDS`) to avoid
+reacting to a single unstable frame. A `no_face` or `camera_error` / `detector_error`
+result is published *immediately*, so the LLM sees state changes — like the user
+walking away from the desk — without smoothing lag.
 
 `comm/vision_state.py` exposes a `VisionSnapshotWriter` that does atomic writes
 (write-to-temp + `os.replace`) so the `vision_adapter` never reads a half-written
-JSON file. We caught one race-condition bug this way during integration.
+JSON file. We caught one race-condition bug this way during integration: a forked
+worker was occasionally reading the JSON mid-write before we added the atomic
+rename.
 
 ### 4.5 ESP32 firmware — the safety details
 
@@ -421,20 +616,44 @@ JSON file. We caught one race-condition bug this way during integration.
 ### 4.6 Web console — observability over CLI
 
 The console (`pc/static/console.html`) is a single self-contained HTML page served
-from `pc/server.py`. No CDN, no build step. Eight tabs cover Overview / Decisions /
-Chat / Control / Settings / Data / Demo / System.
+from `pc/server.py`. No CDN, no build step. Eight tabs cover the full system:
+
+| Tab        | Purpose                                                                  |
+|------------|--------------------------------------------------------------------------|
+| Overview   | Status cards, last decision, gate/DND indicators (A1)                   |
+| Decisions  | Timeline of the last 50 decisions, greyed-out = gated (A2)               |
+| Chat       | Web text chat that shares memory with voice chat (B6 / A3)               |
+| Control    | Emergency stop (B2), directional remote + speed slider (B3), expression buttons (B4), say-for-it (B5) |
+| Settings   | Three privacy gates (B1), sit thresholds + cooldown (C1), DND (C2), persona + pet name (C3), TTS voice/rate (B8) |
+| Data       | Screen usage chart (D1), emotion curve (A5), reminder response-rate (D2), LLM metrics (F1), LLM report (D3), CSV export (D4) |
+| Demo       | Simulated state injection (E1), state-machine visualisation (E2), one-click demo script (E3) |
+| System     | Health probe (A6), log viewer (A7)                                       |
 
 The non-obvious decisions were:
 
 - **`GET` is auth-free, `POST` requires `X-Pet-Secret`.** This lets evaluators open
   the dashboard freely during a demo, while every state-changing endpoint stays
-  gated.
-- **First-POST popup** stores the secret in `localStorage` so subsequent requests
-  are automatic. No login screen, no JWT round-trip.
+  gated. The first time the page does a write, it pops up a *Pair Device* dialog;
+  the user enters the secret (default `desktop-pet-dev-secret-2026`), and the
+  browser caches it in `localStorage` for all subsequent requests automatically.
+  No login screen, no JWT round-trip.
 - **Three-server gate.** The console surfaces the gate state in the *Settings* tab,
-  but the *real* enforcement lives in `pc/tools.py` and `pc/server.py`. We tested
-  that toggling the camera gate off in the UI immediately drops the
-  `emotion_history.jsonl` write rate to zero.
+  but the *real* enforcement lives in `pc/tools.py` and `pc/server.py`:
+
+| Gate              | Where enforced                                                            | Effect when off                                       |
+|-------------------|---------------------------------------------------------------------------|-------------------------------------------------------|
+| `move_enabled`    | `pc/tools.py` (`move_*` short-circuited), `/app/control` move blocked     | Robot cannot move; `stop` / `emergency_stop` always pass |
+| `voice_enabled`   | `/voice`, `/transcribe`, `/app/say` → HTTP 403                            | Mic / TTS paths disabled                              |
+| `camera_enabled`  | `_build_fusion_state()` substitutes neutral emotion before LLM            | Camera data never reaches the LLM and is never written to disk |
+
+  We tested that toggling the camera gate off in the UI immediately drops the
+  `emotion_history.jsonl` write rate to zero — the gate is real, not cosmetic.
+
+- **Do-Not-Disturb.** Manual `dnd_snooze_min`, scheduled daily window, or absolute
+  `until_ts`. Sensor-driven LLM decisions are skipped (still logged as
+  `gated_by="dnd"` in the decision record). The emergency-stop path still passes.
+  Manual chat, manual remote control, and "say"-for-it still work — the user can
+  always *choose* to talk to the robot, even during quiet hours.
 
 ### 4.7 Key engineering problems we solved
 
