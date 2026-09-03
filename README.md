@@ -25,10 +25,10 @@ Pip is the integration project of the CPS course at TUM. It crosses four sub-tea
 
 | Sub-team       | Responsibility                                  | Key artefacts                          |
 |----------------|-------------------------------------------------|----------------------------------------|
-| LLM team       | Decision logic, prompts, MCP tools, web console | `pc/agent.py`, `pc/tools.py`, `pc/console*` |
-| Vision team    | Camera, face & emotion, snapshot contract       | `pc/vision/`, `comm/vision_state.py`    |
+| Backend team   | FastAPI servers, PC↔Pi↔ESP32 transport, auth, data fusion, `comm/*` shared utilities | `pc/server.py`, `pi/server.py`, `comm/auth.py`, `comm/vision_state.py` |
+| LLM team       | Decision logic, prompts, MCP tools, web console, voice I/O (STT/TTS) | `pc/agent.py`, `pc/tools.py`, `pc/console*`, `voice/` |
+| Vision team    | Camera, face & emotion, snapshot contract       | `pc/vision/`                            |
 | Motion team    | Motors, firmware, hardware safety              | `firmware/`, `pi/server.py` motion stub |
-| Voice / shell  | TTS, STT, framebuffer, 3D-printed chassis       | `voice/`, `pi/expression_display.py`, `docs/3d/` |
 
 This README is the single entry point for evaluators and future maintainers.
 
