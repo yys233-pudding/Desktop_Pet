@@ -44,11 +44,12 @@ low-level "motor controller". All three nodes speak HTTP over the local Wi-Fi ne
 flowchart LR
     subgraph USER["👤 User / Desktop"]
         Monitor["Monitor + keyboard / mouse"]
-        Pet["🐾 Pip chassis<br/>(3D printed)<br/>2× TT gear motors<br/>Screen + speaker + camera"]
+        Pet["🐾 Pip chassis<br/>(3D printed)<br/>2× TT gear motors"]
     end
 
     subgraph PC["💻 PC Tier (LLM brain)"]
-        Cam["Webcam<br/>(DeepFace)"]
+        Webcam["Webcam<br/>(USB, on PC)"]
+        DeepFace["DeepFace<br/>emotion detector"]
         Screen["PC screen usage monitor"]
         Brain["FastAPI :8001<br/>fusion · LangGraph agent<br/>13 MCP tools"]
         Console["Web console<br/>/app"]
@@ -65,7 +66,8 @@ flowchart LR
         ESP32["ESP32 + Wi-Fi HTTP server :80<br/>TB6612FNG<br/>2× TT motors<br/>(firmware complete)"]
     end
 
-    Cam -- "POST /vision/upload" --> Brain
+    Webcam -- "USB frames" --> DeepFace
+    DeepFace -- "POST /vision/upload" --> Brain
     Screen -- "POST /pc/upload" --> Brain
     Console -- "GET/POST /app/*" --> Brain
 
