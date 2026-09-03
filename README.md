@@ -721,7 +721,7 @@ Desktop_Pet/
 
 - **Course**: Cyber-Physical Systems (CPS), TUM, Semester 2.
 - **Group 15**: Pip — Aware Desktop Companion.
-- Sub-teams: LLM, Vision, Motion, Voice/shell.
+- Sub-teams:Backend, LLM, Vision, Motion.
 - External open-source: LangGraph, LangChain, FastAPI, DeepFace, OpenAI Whisper,
   edge-tts, espeak-ng, sox, Pillow, PlatformIO, Arduino, TB6612FNG reference design.
 
