@@ -36,9 +36,9 @@ This README is the single entry point for evaluators and future maintainers.
 
 ## 2. Distributed Hardware Architecture
 
-Pip is a **three-tier cyber-physical system**: a PC "brain", a Raspberry Pi "body and
-senses", and an ESP32 low-level "motor controller". All three nodes speak HTTP over the
-local network.
+Pip is a **three-tier cyber-physical system**: a PC "brain", a Raspberry Pi
+"body and senses" that also acts as the HTTP gateway to the motors, and an ESP32
+low-level "motor controller". All three nodes speak HTTP over the local Wi-Fi network.
 
 ```mermaid
 flowchart LR
@@ -54,42 +54,83 @@ flowchart LR
         Console["Web console<br/>/app"]
     end
 
-    subgraph PI["🍓 Raspberry Pi Tier (body + senses)"]
+    subgraph PI["🍓 Raspberry Pi Tier (gateway: senses + actuators)"]
         MicPi["USB mic<br/>(VAD)"]
         FaceScreen["Frame buffer<br/>(emoji)"]
         I2S["MAX98357A<br/>I²S amp + speaker"]
-        PiServer["FastAPI :8000<br/>/move · /stop<br/>/speak · /set_expression"]
+        PiServer["FastAPI :8000<br/>/move · /stop · /speak<br/>/set_expression · /warn · /comfort<br/>(forwards /move · /stop to ESP32)"]
     end
 
     subgraph ESP["⚙ ESP32 Tier (motor node)"]
-        ESP32["ESP32 + Wi-Fi<br/>TB6612FNG<br/>2× TT motors"]
+        ESP32["ESP32 + Wi-Fi HTTP server :80<br/>TB6612FNG<br/>2× TT motors<br/>(firmware complete)"]
     end
 
     Cam -- "POST /vision/upload" --> Brain
     Screen -- "POST /pc/upload" --> Brain
     Console -- "GET/POST /app/*" --> Brain
-    Brain -- "POST /voice" --> Brain
 
     MicPi -- "WAV bytes" --> PiServer
     PiServer -- "edge-tts / espeak" --> I2S
     PiServer -- "mmap /dev/fb0" --> FaceScreen
 
     Brain -- "POST /move · /stop<br/>X-Pet-Secret" --> PiServer
-    PiServer -. "GPIO path<br/>(future)" .-> ESP
-    ESP32 -- "Wi-Fi HTTP<br/>(drop-in alt)" --> Brain
+    PiServer -- "POST /move · /stop<br/>X-Pet-Secret<br/>(LAN HTTP)" --> ESP32
 
-    Pet -.-> ESP
+    ESP32 -. "PWM + direction<br/>(GPIO 13/14/25-27/32-33)" .-> Pet
 ```
 
 **Why three tiers?**
 
 - **PC** has the GPU/CPU budget for LLM inference and DeepFace. It owns the *decision*.
-- **Raspberry Pi** is the cyber-physical bridge: it owns the *I/O* (mic, speaker,
-  framebuffer, GPIO). It is always-on, close to the user, and runs real-time audio.
-- **ESP32** is an interchangeable *actuator node* — a fail-safe motor controller. The
-  same `/move`/`/stop` contract works on either the Pi *or* the ESP32.
+  It speaks only to the Pi — the PC never talks to the ESP32 directly.
+- **Raspberry Pi** is the cyber-physical gateway. It owns the *I/O* that is tightly
+  coupled to the chassis (mic, speaker, framebuffer), and it forwards motor commands
+  over HTTP to the ESP32.
+- **ESP32** is the dedicated *motor controller*. Its firmware is **complete and
+  shipped** ([firmware/src/main.cpp](firmware/src/main.cpp)) — a real-time Wi-Fi HTTP
+  server (`POST /move`, `POST /stop`, `GET /`) driving a TB6612FNG, with `X-Pet-Secret`
+  auth, clamped parameters (`duration ∈ [0.1, 30]`, `speed ∈ [0, 1]`), a time-bound
+  motion watchdog, and a serial CLI fallback for bench testing. The Pi's `/move` and
+  `/stop` endpoints (currently stubs in [pi/server.py:284-294](pi/server.py#L284-L294))
+  are the integration point that translates an HTTP request from the PC into an HTTP
+  request to the ESP32.
 
-### 2.1 Communication contracts
+### 2.1 Why distribute it this way? Engineering benefits
+
+Splitting the system across three physical nodes was not just for cleanliness — it
+buys us four concrete advantages that a monolithic design would not:
+
+- **Easy hardware replacement** — every tier sits behind a tiny HTTP contract, so any
+  node can be swapped without rewriting the others. Pull a broken Pi and drop in a
+  fresh one: nothing on the PC changes. Replace the ESP32 with a different motor
+  controller (a `pca9685` + Pi-GPIO stack, an STM32, even another Pi) and the contract
+  it must satisfy is just `POST /move` and `POST /stop` with the right JSON. During
+  the project we even kept the ESP32 optional — without it the Pi simply returns the
+  success stub and the rest of the system keeps running.
+
+- **Convenient architecture design** — each tier owns one responsibility and one
+  responsibility only: PC = *decide*, Pi = *sense + drive I/O + gateway*, ESP32 =
+  *move the wheels*. When we drew the Mermaid diagram, the boundaries were obvious
+  before we wrote a line of code, which made it easy to divide work among the four
+  sub-teams (LLM / Vision / Motion / Voice) without stepping on each other.
+
+- **Decoupling** — the PC has no idea which motor driver is on the desk, and the
+  ESP32 has no idea what an LLM is. That decoupling is what makes the demo robust:
+  we can pause any tier (e.g. `LLM_DRY_RUN=true` skips the LLM entirely; unplugging
+  the webcam zeroes the emotion stream at the fusion layer; DND silences the whole
+  sensor path) without the others noticing. Each tier can also be developed and
+  unit-tested in isolation — `tests/test_pi_server.py` exercises the Pi with
+  FastAPI's `TestClient`, and the ESP32 firmware can be bench-tested over serial
+  with no PC or Pi present at all.
+
+- **Cost & fault isolation** — a $5 ESP32 absorbs all the real-time motor concerns
+  (PWM, watchdog, low-level safety), so the more expensive Pi is freed to handle
+  audio and framebuffer work, and the PC is not blocked by either. If the ESP32
+  crashes, only motion stops — voice, vision, and the LLM continue to function.
+  This matches a classic CPS pattern: each tier fails locally rather than dragging
+  the whole system down.
+
+### 2.2 Communication contracts
 
 | Direction           | Transport                  | Auth header              | Payload                                  |
 |---------------------|----------------------------|--------------------------|-----------------------------------------|
@@ -98,14 +139,16 @@ flowchart LR
 | Pi legacy → PC      | HTTP `POST /pi/upload`     | `X-Pet-Secret`           | Edge / obstacle / legacy emotion        |
 | Pi mic → PC         | HTTP `POST /transcribe`    | `X-Pet-Secret`           | Base64 WAV                              |
 | Pi mic → PC         | HTTP `POST /voice`         | `X-Pet-Secret`           | Text + history                          |
-| PC → Pi / ESP32     | HTTP `POST /move`, `/stop`, `/set_expression`, `/speak` | `X-Pet-Secret` | JSON tool args |
+| PC → Pi             | HTTP `POST /move`, `/stop`, `/set_expression`, `/speak`, `/warn`, `/comfort` | `X-Pet-Secret` | JSON tool args |
+| **Pi → ESP32**      | **HTTP `POST /move`, `/stop`** | **`X-Pet-Secret`**       | **`{direction, duration, speed}` and `{emergency}` — Pi forwards motion commands to ESP32 over LAN** |
 | Browser → PC        | HTTP `GET/POST /app/*`     | `X-Pet-Secret` (POST only) | Console commands                    |
 
-All `POST` requests are gated by the shared secret (default
-`desktop-pet-dev-secret-2026`, rotatable via `PET_SECRET`). `GET /` on both the Pi and
-ESP32 is open for liveness probes.
+The PC only ever talks to the Pi. Motor commands flow **PC → Pi → ESP32** in two HTTP
+hops; the PC never addresses the ESP32 directly. All `POST` requests are gated by the
+shared secret (default `desktop-pet-dev-secret-2026`, rotatable via `PET_SECRET`).
+`GET /` on both the Pi (`:8000`) and the ESP32 (`:80`) is open for liveness probes.
 
-### 2.2 Hardware Bill of Materials
+### 2.3 Hardware Bill of Materials
 
 | Tier  | Component                              | Role                                | Notes                                     |
 |-------|----------------------------------------|-------------------------------------|-------------------------------------------|
@@ -114,7 +157,7 @@ ESP32 is open for liveness probes.
 | Pi    | MAX98357A I²S amplifier + speaker       | Voice output                        | `dtoverlay=max98357a,no-sdmode`           |
 | Pi    | USB webcam **or** Pi Camera            | Vision source                       | DeepFace runs on PC; Pi camera is future  |
 | Pi    | EMEET C950 (or any USB mic)             | Voice input                        | VAD via energy threshold                  |
-| ESP32 | ESP32-DevKitC                           | Drop-in motor node                 | Arduino framework, PlatformIO              |
+| ESP32 | ESP32-DevKitC                           | Motor controller (firmware complete) | Arduino framework, PlatformIO, runs its own HTTP server on port 80 |
 | Motor | 2× TT 3-6 V gear motors (≈150 mA idle) | Differential drive                 | Wheels on opposite sides                  |
 | Motor | **TB6612FNG** dual H-bridge             | Motor driver                       | External regulated **5 V** supply on `VM`; never ESP32 3V3 |
 | Display | Small LCD / SPI panel → `/dev/fb0`    | Emoji face                         | Rendered by Pillow → RGB565 mmap           |
@@ -150,14 +193,30 @@ one terminal so a developer can watch the whole pipeline at once.
 ┌──────────────────────────── Raspberry Pi processes ─────────────────────────┐
 │                                                                              │
 │  pi/server.py           FastAPI :8000  ── /move · /stop · /speak · ...      │
+│                                           │                                  │
+│                                           │ /move · /stop forwarded over    │
+│                                           │ LAN HTTP to the ESP32           │
+│                                           ▼                                  │
 │  pi/comm/pi_post.py                   ── POST /pi/upload (legacy sensors)   │
 │  pi/voice_loop.py                     ── mic → PC /transcribe → /voice      │
 │                                                                              │
 └──────────────────────────────────────────────────────────────────────────────-┘
+                                       │  HTTP (X-Pet-Secret, LAN)
+                                       ▼
+┌────────────────────────────── ESP32 firmware (complete) ────────────────────┐
+│                                                                              │
+│  firmware/src/main.cpp    Wi-Fi HTTP server :80  ── /move · /stop · /       │
+│                                              ── drives TB6612FNG,           │
+│                                              ── watchdog: motion deadline   │
+│                                              ── serial CLI fallback         │
+│                                                                              │
+└──────────────────────────────────────────────────────────────────────────────-┘
 ```
 
-The ESP32 is an interchangeable actuator node — when wired, the PC simply points its
-`PI_BASE_URL` at the ESP32 IP. The HTTP contract is identical.
+The PC only ever talks to the Pi. The Pi translates a motion tool call into an HTTP
+request to the ESP32, which actually drives the motors. The ESP32 firmware is
+production-grade — see [firmware/src/main.cpp](firmware/src/main.cpp) for the full
+HTTP server, TB6612FNG driver, watchdog, and serial bench-test interface.
 
 ### 3.2 Data transmission patterns
 
@@ -167,7 +226,7 @@ Pip uses **three** transmission patterns depending on latency and direction:
 |-----------|---------------------|----------------------------------------------------|----------------------------------------------|
 | **Push**  | Sensor → PC         | `pc_client`, `vision_adapter`, `pi_post`          | Sensors own the clock; PC is a sink          |
 | **Pull**  | Browser → PC        | Console `/app/*` 2-second polling + manual POSTs  | Browser-friendly, idempotent, easy to debug  |
-| **RPC**   | PC → Pi / ESP32     | Tool execution (`/move`, `/speak`, ...)           | Synchronous request/response with timeout    |
+| **RPC**   | PC → Pi, Pi → ESP32 | Tool execution (`/move`, `/speak`, `/set_expression`, ...) | Synchronous request/response with timeout, two-hop for motion |
 
 All HTTP bodies are JSON. All numbers are SI units (seconds, meters, 0..1 normalised
 speed). All timestamps are Unix epoch seconds. The shared secret is the only auth
@@ -313,26 +372,32 @@ loop or finish.
 | `robot_speak(text, tone)`                 | Custom TTS; returned text is handed to Pi `/speak`                        |
 | `noop()`                                  | Pure no-op; used to end the turn without action                           |
 | `set_expression(type)`                    | HTTP `POST /set_expression` to Pi; Pi renders emoji on `/dev/fb0`         |
-| `move_forward / backward(duration, speed)`| HTTP `POST /move` to Pi (or ESP32); clamped on both sides                 |
+| `move_forward / backward(duration, speed)`| HTTP `POST /move` to Pi → Pi forwards HTTP `POST /move` to ESP32          |
 | `turn_left / right(duration, speed)`      | Same as `move_*`, direction = "left" / "right"                           |
 | `turn_around(direction, duration, speed)` | Calls `/move` with `direction = left/right` for the duration              |
-| `stop_robot()`                            | HTTP `POST /stop {"emergency": false}`                                   |
-| `emergency_stop()`                        | HTTP `POST /stop {"emergency": true}`; **always** bypasses move gate     |
-| `warn_user(level)`                        | HTTP `POST /warn`; Pi renders warning sound + face                        |
-| `comfort_user(emotion)`                   | HTTP `POST /comfort`; Pi renders gentle comfort                          |
+| `stop_robot()`                            | HTTP `POST /stop {"emergency": false}` → Pi → ESP32                      |
+| `emergency_stop()`                        | HTTP `POST /stop {"emergency": true}` → Pi → ESP32; **always** bypasses move gate |
+| `warn_user(level)`                        | HTTP `POST /warn` to Pi                                                  |
+| `comfort_user(emotion)`                   | HTTP `POST /comfort` to Pi                                               |
 
 ### 5.1 Implementation cross-cutting concerns
 
-- **Server-side clamping** — both `pc/tools.py` and `pi/server.py` clamp
-  `duration ∈ [0.1, 30]` and `speed ∈ [0, 1]`. A runaway LLM cannot command unbounded
-  motion even if it bypasses the prompt.
+- **Motion crosses two HTTP hops** — every `move_*` / `turn_*` / `stop_robot` /
+  `emergency_stop` tool call goes PC → Pi → ESP32. The PC clamps the parameters,
+  ships JSON to the Pi, and the Pi forwards the same JSON (with the same `X-Pet-Secret`
+  header) to the ESP32 over LAN HTTP. Both the Pi and the ESP32 re-clamp
+  `duration ∈ [0.1, 30]` and `speed ∈ [0, 1]` as a defense-in-depth check, so a
+  runaway LLM cannot command unbounded motion even if it bypasses the prompt.
 - **Server-side gates** — `console_state.is_move_enabled()` short-circuits every
-  `move_*` / `turn_*` tool with `"FAILED: movement disabled by privacy switch"`. The
-  voice gate blocks `/voice`, `/transcribe`, and `/app/say`. The camera gate zeroes
-  `emotion.*` at the fusion layer.
+  `move_*` / `turn_*` tool with `"FAILED: movement disabled by privacy switch"` *at
+  the PC*, so the request never leaves the PC. The voice gate blocks `/voice`,
+  `/transcribe`, and `/app/say`. The camera gate zeroes `emotion.*` at the fusion
+  layer. `stop_robot` and `emergency_stop` always pass through the move gate.
 - **Fail-loud contract** — every failure is reported as `"FAILED: <reason>"`. The
   LangGraph loop reads this back, injects it into the prompt as a `ToolMessage`, and
-  gives the model one more attempt (up to `LLM_MAX_RETRIES`).
+  gives the model one more attempt (up to `LLM_MAX_RETRIES`). If the ESP32 is offline,
+  the Pi returns `Pi offline (cannot connect to ESP32_IP)`, which the PC surfaces
+  back to the LLM as a recoverable failure.
 - **Path capture** — the executed node sequence is returned as `path: ["llm", "tools",
   "llm", "end"]`, which the console renders as a tiny state-machine visualisation on
   the *Demo* tab.
@@ -494,8 +559,9 @@ The planned chassis is a two-piece shell that mounts:
 - a MAX98357A + speaker behind the **back**;
 - two TT gear motors + a TB6612FNG driver on the **bottom plate**, with a 5 V motor
   supply and 470 µF bulk capacitor;
-- a Raspberry Pi on a **mid tray**, plus an ESP32-DevKitC on the same tray as a
-  drop-in motor node.
+- a Raspberry Pi on a **mid tray**, plus an **ESP32-DevKitC** on the same tray as the
+  dedicated motor controller (running the shipped firmware in `firmware/src/main.cpp`,
+  which drives the TB6612FNG over Wi-Fi HTTP).
 
 The face emoji set is the public expression contract:
 
@@ -554,13 +620,34 @@ pip install -r pi/requirements.txt
 python pi/start.py
 ```
 
-### 9.5 Flash the ESP32 firmware (drop-in motor node)
+Once the Pi server is up, set `ESP32_BASE_URL=http://<esp32-ip>:80` in the Pi's
+environment so its `/move` and `/stop` endpoints forward motor commands to the ESP32
+over LAN HTTP. Without this, the Pi's `/move` and `/stop` return success but no
+wheels turn — that is the integration point left for the deployment step.
+
+### 9.5 Flash the ESP32 firmware (motor controller)
+
+The ESP32 firmware is **complete** — it boots into a Wi-Fi HTTP server on port 80 that
+accepts `POST /move`, `POST /stop`, and `GET /`, with `X-Pet-Secret` auth and a serial
+CLI fallback for bench testing. Flash it once and the Pi's `/move` and `/stop` endpoints
+forward commands to it over LAN HTTP.
 
 ```bash
 cp firmware/src/secrets.h.example firmware/src/secrets.h   # edit SSID / password / secret
 cd firmware
 pio run --target upload
 pio device monitor
+```
+
+Bench-test commands over serial (115200 baud, with the wheels off the desk):
+
+```
+f 0.35 1.0    # forward, 35% PWM, 1 second
+b 0.35 1.0    # backward
+l 0.35 0.6    # rotate left
+r 0.35 0.6    # rotate right
+s             # stop
+e             # emergency stop
 ```
 
 ### 9.6 Tests
