@@ -305,29 +305,25 @@ production we would add TLS and per-device tokens.
 ### 3.5 Hardware Bill of Materials
 
 The system is built from off-the-shelf components, grouped by which tier owns them.
-Cost is approximate (single-unit retail, mid-2026) and is included so a reader can
-gauge the overall build budget.
 
-| Tier  | Component                                | Role                                          | Approx. cost |
-|-------|------------------------------------------|-----------------------------------------------|--------------|
-| PC    | Developer laptop or desktop              | LLM brain, DeepFace, Whisper STT, web console | (existing)   |
-| Pi    | Raspberry Pi 5 (4 GB)                    | Body host — gateway, audio, framebuffer, GPIO | €60          |
-| Pi    | microSD card (32 GB, A2)                 | Raspberry Pi OS + Python venv                 | €8           |
-| Pi    | USB-C 5 V / 3 A power supply             | Pi logic supply                               | €10          |
-| Pi    | **MAX98357A** I²S amplifier module       | Class-D mono amplifier for the speaker        | €6           |
-| Pi    | Small 4 Ω speaker                        | Voice output                                  | €4           |
-| Pi    | USB webcam (e.g. Logitech C270)          | Vision source for DeepFace                    | €25          |
-| Pi    | USB microphone (EMEET C950 or similar)   | Voice input (VAD-driven)                      | €30          |
-| Pi    | Small SPI / DPI LCD panel                | Pip's face — rendered via `/dev/fb0`          | €15          |
-| ESP32 | **ESP32-DevKitC** (ESP32-WROOM-32)       | Motor controller, Wi-Fi HTTP server           | €8           |
-| ESP32 | **TB6612FNG** dual H-bridge module       | Two-channel motor driver                      | €4           |
-| Motor | 2× TT 3-6 V gear motors (≈150 mA idle)   | Differential two-wheel drive                  | €6           |
-| Motor | 2× rubber wheels + chassis hardware kit  | Wheels, mounts, hardware                      | €10          |
-| Power | 5 V / ≥ 2 A regulated buck converter     | Separate motor supply rail (TB6612FNG `VM`)   | €5           |
-| Power | 470 µF / ≥ 10 V electrolytic capacitor   | Bulk decoupling across motor `VM` / `GND`     | €1           |
-| Misc  | Jumper wires, USB cables, breadboard / PCB | Wiring                                         | €8           |
-
-**Approximate total BOM (excluding the PC and 3D-printed shell):** ~€200.
+| Tier  | Component                                | Role                                          |
+|-------|------------------------------------------|-----------------------------------------------|
+| PC    | Developer laptop or desktop              | LLM brain, DeepFace, Whisper STT, web console |
+| Pi    | Raspberry Pi 5 (4 GB)                    | Body host — gateway, audio, framebuffer, GPIO |
+| Pi    | microSD card (32 GB, A2)                 | Raspberry Pi OS + Python venv                 |
+| Pi    | USB-C 5 V / 3 A power supply             | Pi logic supply                               |
+| Pi    | **MAX98357A** I²S amplifier module       | Class-D mono amplifier for the speaker        |
+| Pi    | Small 4 Ω speaker                        | Voice output                                  |
+| Pi    | USB webcam (e.g. Logitech C270)          | Vision source for DeepFace                    |
+| Pi    | USB microphone (EMEET C950 or similar)   | Voice input (VAD-driven)                      |
+| Pi    | Small SPI / DPI LCD panel                | Pip's face — rendered via `/dev/fb0`          |
+| ESP32 | **ESP32-DevKitC** (ESP32-WROOM-32)       | Motor controller, Wi-Fi HTTP server           |
+| ESP32 | **TB6612FNG** dual H-bridge module       | Two-channel motor driver                      |
+| Motor | 2× TT 3-6 V gear motors (≈150 mA idle)   | Differential two-wheel drive                  |
+| Motor | 2× rubber wheels + chassis hardware kit  | Wheels, mounts, hardware                      |
+| Power | 5 V / ≥ 2 A regulated buck converter     | Separate motor supply rail (TB6612FNG `VM`)   |
+| Power | 470 µF / ≥ 10 V electrolytic capacitor   | Bulk decoupling across motor `VM` / `GND`     |
+| Misc  | Jumper wires, USB cables, breadboard / PCB | Wiring                                         |
 
 A few notes on choices that mattered:
 
