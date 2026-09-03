@@ -309,7 +309,7 @@ The system is built from off-the-shelf components, grouped by which tier owns th
 | Tier  | Component                                | Role                                          |
 |-------|------------------------------------------|-----------------------------------------------|
 | PC    | Developer laptop or desktop              | LLM brain, DeepFace, Whisper STT, web console |
-| Pi    | Raspberry Pi 5 (4 GB)                    | Body host — gateway, audio, framebuffer, GPIO |
+| Pi    | Raspberry Pi 5 (8 GB / 16GB)                    | Body host — gateway, audio, framebuffer, GPIO |
 | Pi    | microSD card (32 GB, A2)                 | Raspberry Pi OS + Python venv                 |
 | Pi    | USB-C 5 V / 3 A power supply             | Pi logic supply                               |
 | Pi    | **MAX98357A** I²S amplifier module       | Class-D mono amplifier for the speaker        |

@@ -153,7 +153,7 @@ shared secret (default `desktop-pet-dev-secret-2026`, rotatable via `PET_SECRET`
 | Tier  | Component                              | Role                                | Notes                                     |
 |-------|----------------------------------------|-------------------------------------|-------------------------------------------|
 | PC    | Any developer laptop / desktop          | LLM brain, DeepFace, Whisper STT    | Python 3.11+, ~140 MB Whisper base model |
-| Pi    | Raspberry Pi 4 / 5                     | Body host (audio, screen, GPIO)     | Raspberry Pi OS Lite, I²S enabled          |
+| Pi    | Raspberry Pi 5 8GB / 16GB                    | Body host (audio, screen, GPIO)     | Raspberry Pi OS Lite, I²S enabled          |
 | Pi    | MAX98357A I²S amplifier + speaker       | Voice output                        | `dtoverlay=max98357a,no-sdmode`           |
 | Pi    | USB webcam **or** Pi Camera            | Vision source                       | DeepFace runs on PC; Pi camera is future  |
 | Pi    | EMEET C950 (or any USB mic)             | Voice input                        | VAD via energy threshold                  |
