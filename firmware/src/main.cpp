@@ -69,10 +69,10 @@ constexpr uint8_t PWM_RESOLUTION_BITS = 10;
 constexpr uint16_t PWM_MAX = (1U << PWM_RESOLUTION_BITS) - 1;
 
 constexpr float MIN_DURATION_SECONDS = 0.1f;
-constexpr float MAX_DURATION_SECONDS = 30.0f;
+constexpr float MAX_DURATION_SECONDS = 10.0f;
 // Per boot, each direction may run for at most ten seconds in total.  This is
 // a deterministic motion budget, not a physical cliff/edge sensor.
-constexpr uint32_t DIRECTION_BUDGET_MS = 10000;
+constexpr uint32_t DIRECTION_BUDGET_MS = 10000; // 10 seconds
 constexpr float MIN_START_SPEED = 0.12f;
 constexpr uint32_t WIFI_CONNECT_TIMEOUT_MS = 20000;
 constexpr uint32_t WIFI_RETRY_INTERVAL_MS = 10000;
@@ -90,24 +90,13 @@ enum class Motion : uint8_t {
 
 Motion activeMotion = Motion::Stop;
 float activeSpeed = 0.0f;
-uint8_t activeQuarterTurns = 0;
 uint32_t motionStartedMs = 0;
 uint32_t motionDeadlineMs = 0;
-// Fixed world slots, clockwise from the direction faced at boot:
-// boot-forward, boot-right, boot-backward, boot-left.
-uint32_t directionUsedMs[4] = {0, 0, 0, 0};
-// 0=boot-forward, 1=boot-right, 2=boot-backward, 3=boot-left.
-uint8_t headingQuarterTurns = 0;
-// A turn interrupted before its deadline may leave the physical heading
-// between quadrants, so subsequent logical direction mapping is approximate.
-bool headingReliable = true;
+uint32_t directionUsedMs[4] = {0, 0, 0, 0}; //forward, backward, left, right
 bool emergencyStopRequested = false;
 uint32_t lastWifiRetryMs = 0;
 bool httpServerStarted = false;
 String serialLine;
-unsigned long lastProtocolRequestId = 0;
-String lastProtocolCommand;
-String lastProtocolResponse;
 
 const char *motionName(Motion motion) {
   switch (motion) {
@@ -120,44 +109,19 @@ const char *motionName(Motion motion) {
   return "stop";
 }
 
-uint8_t relativeDirectionIndex(Motion direction) {
-  uint8_t relativeQuarterTurns = 0;
-  switch (direction) {
-    case Motion::Forward: relativeQuarterTurns = 0; break;
-    case Motion::Right: relativeQuarterTurns = 1; break;
-    case Motion::Backward: relativeQuarterTurns = 2; break;
-    case Motion::Left: relativeQuarterTurns = 3; break;
-    case Motion::Stop: return headingQuarterTurns;
+int8_t motionBudgetIndex(Motion motion) {
+  switch (motion) {
+    case Motion::Forward: return 0;
+    case Motion::Backward: return 1;
+    case Motion::Left: return 2;
+    case Motion::Right: return 3;
+    case Motion::Stop: return -1;
   }
-  return (headingQuarterTurns + relativeQuarterTurns) % 4;
+  return -1;
 }
 
-int8_t travelBudgetIndex(Motion motion) {
-  // Turning in place changes heading but does not consume travel allowance.
-  if (motion != Motion::Forward && motion != Motion::Backward) return -1;
-  return static_cast<int8_t>(relativeDirectionIndex(motion));
-}
-
-const char *headingName() {
-  switch (headingQuarterTurns) {
-    case 0: return "boot_forward";
-    case 1: return "boot_right";
-    case 2: return "boot_backward";
-    case 3: return "boot_left";
-  }
-  return "boot_forward";
-}
-
-void applyCompletedTurn(Motion motion, uint8_t quarterTurns) {
-  if (motion == Motion::Left) {
-    headingQuarterTurns = (headingQuarterTurns + 4 - (quarterTurns % 4)) % 4;
-  } else if (motion == Motion::Right) {
-    headingQuarterTurns = (headingQuarterTurns + quarterTurns) % 4;
-  }
-}
-
-uint32_t usedTravelMs(Motion motion) {
-  const int8_t index = travelBudgetIndex(motion);
+uint32_t usedMotionMs(Motion motion) {
+  const int8_t index = motionBudgetIndex(motion);
   if (index < 0) return 0;
 
   uint32_t used = directionUsedMs[index];
@@ -167,22 +131,13 @@ uint32_t usedTravelMs(Motion motion) {
   return min(used, DIRECTION_BUDGET_MS);
 }
 
-uint32_t remainingTravelMs(Motion motion) {
-  const uint32_t used = usedTravelMs(motion);
+uint32_t remainingMotionMs(Motion motion) {
+  const uint32_t used = usedMotionMs(motion);
   return used >= DIRECTION_BUDGET_MS ? 0 : DIRECTION_BUDGET_MS - used;
 }
 
-uint32_t usedWorldDirectionMs(uint8_t worldIndex) {
-  uint32_t used = directionUsedMs[worldIndex % 4];
-  const int8_t activeIndex = travelBudgetIndex(activeMotion);
-  if (activeIndex == static_cast<int8_t>(worldIndex % 4)) {
-    used += millis() - motionStartedMs;
-  }
-  return min(used, DIRECTION_BUDGET_MS);
-}
-
 void accountActiveMotion() {
-  const int8_t index = travelBudgetIndex(activeMotion);
+  const int8_t index = motionBudgetIndex(activeMotion);
   if (index < 0) return;
 
   const uint32_t now = millis();
@@ -224,21 +179,8 @@ void setMotor(int8_t direction, float speed, uint8_t in1, uint8_t in2,
   ledcWrite(pwmChannel, direction == 0 ? 0 : speedToDuty(speed));
 }
 
-void stopMotors(bool emergency = false, bool completedNormally = false) {
-  const Motion stoppedMotion = activeMotion;
+void stopMotors(bool emergency = false) {
   accountActiveMotion();
-  if (stoppedMotion == Motion::Left || stoppedMotion == Motion::Right) {
-    if (completedNormally) {
-      if (activeQuarterTurns > 0) {
-        applyCompletedTurn(stoppedMotion, activeQuarterTurns);
-      } else {
-        // A legacy time-only turn has no declared angle.
-        headingReliable = false;
-      }
-    } else {
-      headingReliable = false;
-    }
-  }
   setMotor(0, 0.0f, LEFT_IN1, LEFT_IN2, LEFT_PWM_CHANNEL,
            LEFT_MOTOR_INVERTED);
   setMotor(0, 0.0f, RIGHT_IN1, RIGHT_IN2, RIGHT_PWM_CHANNEL,
@@ -246,39 +188,29 @@ void stopMotors(bool emergency = false, bool completedNormally = false) {
   digitalWrite(DRIVER_STBY, LOW);
   activeMotion = Motion::Stop;
   activeSpeed = 0.0f;
-  activeQuarterTurns = 0;
   motionStartedMs = 0;
   motionDeadlineMs = 0;
   emergencyStopRequested = emergency;
 }
 
-float drive(Motion motion, float speed, float durationSeconds,
-            uint8_t quarterTurns = 0) {
-  if (activeMotion != Motion::Stop &&
-      static_cast<int32_t>(millis() - motionDeadlineMs) >= 0) {
-    // Honour a command that physically reached its deadline even if the next
-    // request arrived just before loop() processed the normal completion.
-    stopMotors(false, true);
-  } else {
-    if (activeMotion == Motion::Left || activeMotion == Motion::Right) {
-      // A new command interrupted a turn before its calibrated deadline.
-      headingReliable = false;
-    }
-    accountActiveMotion();
+float drive(Motion motion, float speed, float durationSeconds) {
+  accountActiveMotion();
+
+  const int8_t budgetIndex = motionBudgetIndex(motion);
+  if (budgetIndex < 0) {
+    stopMotors(false);
+    return 0.0f;
+  }
+
+  const uint32_t remainingMs = remainingMotionMs(motion);
+  if (remainingMs == 0) {
+    stopMotors(false);
+    return 0.0f;
   }
 
   const uint32_t requestedMs = static_cast<uint32_t>(
       max(1.0f, durationSeconds * 1000.0f));
-  uint32_t allowedMs = requestedMs;
-  const int8_t budgetIndex = travelBudgetIndex(motion);
-  if (budgetIndex >= 0) {
-    const uint32_t remainingMs = remainingTravelMs(motion);
-    if (remainingMs == 0) {
-      stopMotors(false);
-      return 0.0f;
-    }
-    allowedMs = min(requestedMs, remainingMs);
-  }
+  const uint32_t allowedMs = min(requestedMs, remainingMs);
   int8_t leftDirection = 0;
   int8_t rightDirection = 0;
 
@@ -311,7 +243,6 @@ float drive(Motion motion, float speed, float durationSeconds,
            RIGHT_MOTOR_INVERTED);
   activeMotion = motion;
   activeSpeed = speed;
-  activeQuarterTurns = quarterTurns;
   motionStartedMs = millis();
   motionDeadlineMs = motionStartedMs + allowedMs;
   emergencyStopRequested = false;
@@ -349,25 +280,17 @@ void handleRoot() {
   response["motion"] = motionName(activeMotion);
   response["speed"] = activeSpeed;
   response["emergency_stop"] = emergencyStopRequested;
-  response["heading"] = headingName();
-  response["heading_quarter_turns_clockwise"] = headingQuarterTurns;
-  response["heading_reliable"] = headingReliable;
   response["direction_budget_seconds"] =
       static_cast<float>(DIRECTION_BUDGET_MS) / 1000.0f;
   JsonObject used = response.createNestedObject("direction_used_seconds");
   JsonObject remaining = response.createNestedObject("direction_remaining_seconds");
-  // These four labels describe spatial directions relative to the robot's
-  // current heading. They rotate with heading; turning itself is not charged.
   const Motion directions[] = {
       Motion::Forward, Motion::Backward, Motion::Left, Motion::Right};
   for (const Motion direction : directions) {
-    const uint8_t worldIndex = relativeDirectionIndex(direction);
-    const uint32_t worldUsedMs = usedWorldDirectionMs(worldIndex);
     used[motionName(direction)] =
-        static_cast<float>(worldUsedMs) / 1000.0f;
+        static_cast<float>(usedMotionMs(direction)) / 1000.0f;
     remaining[motionName(direction)] =
-        static_cast<float>(DIRECTION_BUDGET_MS - worldUsedMs) /
-        1000.0f;
+        static_cast<float>(remainingMotionMs(direction)) / 1000.0f;
   }
   response["ip"] = WiFi.localIP().toString();
   String body;
@@ -400,7 +323,6 @@ void handleMove() {
 
   float duration = request["duration"] | 1.0f;
   float speed = request["speed"] | 0.5f;
-  int quarterTurns = request["quarter_turns"] | 0;
   if (!isfinite(duration) || !isfinite(speed)) {
     server.send(422, "application/json",
                 "{\"status\":\"error\",\"message\":\"duration and speed must be finite\"}");
@@ -408,17 +330,8 @@ void handleMove() {
   }
   duration = constrain(duration, MIN_DURATION_SECONDS, MAX_DURATION_SECONDS);
   speed = constrain(speed, 0.0f, 1.0f);
-  const bool isTurn = motion == Motion::Left || motion == Motion::Right;
-  if ((!isTurn && quarterTurns != 0) ||
-      (isTurn && quarterTurns != 0 && quarterTurns != 1 &&
-       quarterTurns != 2 && quarterTurns != 4)) {
-    server.send(422, "application/json",
-                "{\"status\":\"error\",\"message\":\"invalid quarter_turns\"}");
-    return;
-  }
 
-  const float effectiveDuration = drive(
-      motion, speed, duration, static_cast<uint8_t>(quarterTurns));
+  const float effectiveDuration = drive(motion, speed, duration);
   if (effectiveDuration <= 0.0f) {
     StaticJsonDocument<256> response;
     response["status"] = "error";
@@ -437,14 +350,9 @@ void handleMove() {
   response["direction"] = motionName(motion);
   response["duration"] = effectiveDuration;
   response["speed"] = speed;
-  response["quarter_turns"] = quarterTurns;
-  if (travelBudgetIndex(motion) >= 0) {
-    response["remaining_after_move_seconds"] = max(
-        0.0f,
-        static_cast<float>(remainingTravelMs(motion)) / 1000.0f - effectiveDuration);
-  } else {
-    response["remaining_after_move_seconds"] = nullptr;
-  }
+  response["remaining_after_move_seconds"] = max(
+      0.0f,
+      static_cast<float>(remainingMotionMs(motion)) / 1000.0f - effectiveDuration);
   String body;
   serializeJson(response, body);
   server.send(200, "application/json", body);
@@ -473,138 +381,6 @@ void handleStop() {
 void sendNotFound() {
   server.send(404, "application/json",
               "{\"status\":\"error\",\"message\":\"not found\"}");
-}
-
-void sendProtocolResponse(unsigned long requestId, const String &command,
-                          const String &response) {
-  lastProtocolRequestId = requestId;
-  lastProtocolCommand = command;
-  lastProtocolResponse = response;
-  Serial.println(response);
-}
-
-void sendProtocolError(unsigned long requestId, const String &command,
-                       const char *reason, const char *detail = nullptr) {
-  String response = "ERR V1 " + String(requestId) + " " + reason;
-  if (detail && strlen(detail) > 0) {
-    response += " ";
-    response += detail;
-  }
-  sendProtocolResponse(requestId, command, response);
-}
-
-// Process the reliable protocol used by pi/motion_serial.py.  The ACK is sent
-// as soon as the bounded command has been accepted; motor stopping remains
-// non-blocking and is enforced by loop().
-void processProtocolCommand(const String &command) {
-  char protocol[3] = {0};
-  char action[8] = {0};
-  unsigned long requestId = 0;
-  if (sscanf(command.c_str(), "%2s %lu %7s", protocol, &requestId, action) != 3 ||
-      strcmp(protocol, "V1") != 0) {
-    sendProtocolError(requestId, command, "MALFORMED_COMMAND");
-    return;
-  }
-
-  // If the Pi retries because an ACK was lost, replay the old response
-  // without executing the motor command a second time.
-  if (requestId == lastProtocolRequestId) {
-    if (command == lastProtocolCommand) {
-      Serial.println(lastProtocolResponse);
-    } else {
-      Serial.printf("ERR V1 %lu REQUEST_ID_REUSED\n", requestId);
-    }
-    return;
-  }
-
-  if (strcmp(action, "MOVE") == 0) {
-    char direction[10] = {0};
-    char extra[2] = {0};
-    float duration = 0.0f;
-    float speed = 0.0f;
-    int quarterTurns = 0;
-    const int fields = sscanf(command.c_str(),
-                              "%*2s %*lu %*7s %9s %f %f %d %1s",
-                              direction, &duration, &speed, &quarterTurns, extra);
-    if (fields != 4 || !isfinite(duration) || !isfinite(speed) ||
-        duration < MIN_DURATION_SECONDS || duration > MAX_DURATION_SECONDS ||
-        speed < 0.0f || speed > 1.0f) {
-      sendProtocolError(requestId, command, "INVALID_ARGUMENT");
-      return;
-    }
-
-    Motion motion;
-    if (!parseMotion(direction, motion)) {
-      sendProtocolError(requestId, command, "INVALID_DIRECTION", direction);
-      return;
-    }
-    const bool isTurn = motion == Motion::Left || motion == Motion::Right;
-    if ((!isTurn && quarterTurns != 0) ||
-        (isTurn && quarterTurns != 0 && quarterTurns != 1 &&
-         quarterTurns != 2 && quarterTurns != 4)) {
-      sendProtocolError(requestId, command, "INVALID_QUARTER_TURNS");
-      return;
-    }
-
-    const float effectiveDuration = drive(
-        motion, speed, duration, static_cast<uint8_t>(quarterTurns));
-    if (effectiveDuration <= 0.0f) {
-      sendProtocolError(
-          requestId, command, "DIRECTION_BUDGET_EXHAUSTED", direction);
-      return;
-    }
-    float remainingAfterMove = -1.0f;
-    if (travelBudgetIndex(motion) >= 0) {
-      remainingAfterMove = max(
-          0.0f,
-          static_cast<float>(remainingTravelMs(motion)) / 1000.0f -
-              effectiveDuration);
-    }
-    char response[128];
-    snprintf(response, sizeof(response),
-             "OK V1 %lu MOVE %s %.3f %.3f %.3f %d", requestId, direction,
-             effectiveDuration, speed, remainingAfterMove, quarterTurns);
-    sendProtocolResponse(requestId, command, response);
-    return;
-  }
-
-  if (strcmp(action, "STOP") == 0) {
-    int emergency = 0;
-    char extra[2] = {0};
-    const int fields = sscanf(command.c_str(), "%*2s %*lu %*7s %d %1s",
-                              &emergency, extra);
-    if (fields != 1 || (emergency != 0 && emergency != 1)) {
-      sendProtocolError(requestId, command, "INVALID_ARGUMENT");
-      return;
-    }
-    stopMotors(emergency == 1);
-    sendProtocolResponse(
-        requestId, command,
-        "OK V1 " + String(requestId) + " STOP " + String(emergency));
-    return;
-  }
-
-  if (strcmp(action, "STATUS") == 0) {
-    char extra[2] = {0};
-    if (sscanf(command.c_str(), "%*2s %*lu %*7s %1s", extra) != 0) {
-      sendProtocolError(requestId, command, "INVALID_ARGUMENT");
-      return;
-    }
-    char response[192];
-    snprintf(
-        response, sizeof(response),
-        "OK V1 %lu STATUS %u %d %s %.3f %.3f %.3f %.3f %.3f", requestId,
-        headingQuarterTurns, headingReliable ? 1 : 0,
-        motionName(activeMotion), activeSpeed,
-        static_cast<float>(usedWorldDirectionMs(0)) / 1000.0f,
-        static_cast<float>(usedWorldDirectionMs(1)) / 1000.0f,
-        static_cast<float>(usedWorldDirectionMs(2)) / 1000.0f,
-        static_cast<float>(usedWorldDirectionMs(3)) / 1000.0f);
-    sendProtocolResponse(requestId, command, response);
-    return;
-  }
-
-  sendProtocolError(requestId, command, "UNKNOWN_ACTION", action);
 }
 
 void connectWifi() {
@@ -648,15 +424,8 @@ void serviceWifi() {
 
 void processSerialCommand(String command) {
   command.trim();
-  if (command.length() == 0) return;
-
-  if (command.startsWith("V1 ")) {
-    processProtocolCommand(command);
-    return;
-  }
-
-  // Keep the original human-friendly one-letter commands for bench tests.
   command.toLowerCase();
+  if (command.length() == 0) return;
 
   const char commandCode = command.charAt(0);
   if (commandCode == 's') {
@@ -686,7 +455,7 @@ void processSerialCommand(String command) {
   sscanf(command.c_str() + 1, "%f %f", &speed, &duration);
   speed = constrain(speed, 0.0f, 1.0f);
   duration = constrain(duration, MIN_DURATION_SECONDS, MAX_DURATION_SECONDS);
-  const float effectiveDuration = drive(motion, speed, duration, 0);
+  const float effectiveDuration = drive(motion, speed, duration);
   if (effectiveDuration <= 0.0f) {
     Serial.printf("%s budget exhausted (10.00s used since boot)\n",
                   motionName(motion));
@@ -694,12 +463,9 @@ void processSerialCommand(String command) {
   }
   Serial.printf("%s for %.2fs at %.2f (%.2fs remains after this move)\n",
                 motionName(motion), effectiveDuration, speed,
-                travelBudgetIndex(motion) < 0
-                    ? -1.0f
-                    : max(0.0f,
-                          static_cast<float>(remainingTravelMs(motion)) /
-                                  1000.0f -
-                              effectiveDuration));
+                max(0.0f,
+                    static_cast<float>(remainingMotionMs(motion)) / 1000.0f -
+                        effectiveDuration));
 }
 
 void serviceSerial() {
@@ -708,7 +474,7 @@ void serviceSerial() {
     if (character == '\n' || character == '\r') {
       processSerialCommand(serialLine);
       serialLine = "";
-    } else if (serialLine.length() < 160) {
+    } else if (serialLine.length() < 80) {
       serialLine += character;
     }
   }
@@ -743,7 +509,7 @@ void setup() {
     httpServerStarted = true;
     Serial.println("HTTP server started");
   }
-  Serial.println("Serial: V1 request/ACK protocol; f/b/l/r bench commands also available");
+  Serial.println("Serial: f/b/l/r [speed] [seconds], s=stop, e=emergency");
 }
 
 void loop() {
@@ -753,7 +519,7 @@ void loop() {
 
   if (activeMotion != Motion::Stop &&
       static_cast<int32_t>(millis() - motionDeadlineMs) >= 0) {
-    stopMotors(false, true);
+    stopMotors(false);
     Serial.println("motion duration complete");
   }
   delay(2);
