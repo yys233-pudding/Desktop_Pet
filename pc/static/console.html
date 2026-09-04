@@ -586,6 +586,7 @@ footer .sep{margin:0 7px;opacity:.6}
       <div class="chips">
         <span class="chip tiny tap" id="chipSecret" title="Click to set the access key">🔑 <span id="secretText">Not paired</span></span>
         <span class="chip tiny mute" id="chipPc" title="Online if the last /pc/upload was &lt; 30s ago">💻 PC capture --</span>
+        <span class="chip tiny mute" id="chipCam" title="Which camera the pet is currently looking through">📷 --</span>
       </div>
     </div>
 
@@ -881,6 +882,40 @@ footer .sep{margin:0 7px;opacity:.6}
               <button class="btn red" id="dndCancel" style="display:none">Wake up now</button>
             </div>
             <div class="note" id="dndStatus">Do Not Disturb is off right now</div>
+          </div>
+        </div>
+
+        <div class="grid g2">
+          <div class="card">
+            <div class="card-t">Eyes on you <span class="s">Dual-camera failover &amp; activity</span></div>
+            <div class="row" style="justify-content:space-between">
+              <span>Switch to the Pi camera when I leave the PC</span>
+              <label class="toggle"><input type="checkbox" id="foEnabled"><span class="track"></span></label>
+            </div>
+            <div class="dash"></div>
+            <div class="slider">
+              <div class="lab"><span>🚶 Gone from the PC screen for</span><span class="val" id="foPcNoFaceVal">-- s</span></div>
+              <input type="range" id="foPcNoFace" min="1" max="60" step="1" value="5">
+            </div>
+            <div class="slider">
+              <div class="lab"><span>🔭 Pi camera keeps searching up to</span><span class="val" id="foPiDwellVal">-- s</span></div>
+              <input type="range" id="foPiDwell" min="5" max="600" step="5" value="30">
+            </div>
+            <div class="slider">
+              <div class="lab"><span>↩️ Pi gives up (sees nobody) after</span><span class="val" id="foPiGiveUpVal">-- s</span></div>
+              <input type="range" id="foPiGiveUp" min="1" max="120" step="1" value="5">
+            </div>
+            <div class="note">Exactly one camera runs at a time. The Pi camera is only a temporary search camera — the PC camera is always re-tried. Changes apply live, no restart needed.</div>
+            <div class="dash"></div>
+            <div class="field">
+              <label>If nobody is seen for a while, speak up on its own</label>
+              <select id="engLevel">
+                <option value="off">Never</option>
+                <option value="low">Quiet · after 30 min</option>
+                <option value="medium" selected>Balanced · after 15 min</option>
+                <option value="high">Chatty · after 5 min</option>
+              </select>
+            </div>
           </div>
         </div>
 
@@ -1831,6 +1866,26 @@ footer .sep{margin:0 7px;opacity:.6}
       pcChip.title = 'Online if POST /pc/upload was < 30s ago';
     }
 
+    // Active camera (dual-camera failover arbiter)
+    var camChip = U.$('chipCam');
+    if (camChip) {
+      var fo = st.failover;
+      if (!fo || !fo.enabled) {
+        camChip.className = 'chip tiny mute';
+        camChip.textContent = '📷 PC cam';
+        camChip.title = 'Camera failover is off; the PC camera is always used';
+      } else if (fo.active_source === 'pi_camera') {
+        camChip.className = 'chip tiny warn';
+        camChip.textContent = '📷 Pi cam · ' + Math.round(fo.dwell_s || 0) + 's';
+        camChip.title = 'Searching with the Pi camera · nobody seen for ' + U.age(fo.t_absent_s) +
+          ' · returns to the PC camera after ' + (fo.config ? fo.config.pi_max_dwell_seconds : 30) + 's';
+      } else {
+        camChip.className = 'chip tiny ok';
+        camChip.textContent = '📷 PC cam';
+        camChip.title = 'PC camera is the trusted source · nobody seen for ' + U.age(fo.t_absent_s);
+      }
+    }
+
     // Do Not Disturb
     var dnd = U.$('chipDnd');
     if (dnd) {
@@ -2553,6 +2608,19 @@ footer .sep{margin:0 7px;opacity:.6}
         rate.value = found ? (tts.rate || '') : '';
       }
 
+      // Dual-camera failover + proactive engagement
+      var fo = s.camera_failover || {};
+      var foToggle = U.$('foEnabled');
+      if (foToggle) foToggle.checked = !!fo.enabled;
+      [['foPcNoFace', fo.pc_no_face_seconds], ['foPiDwell', fo.pi_max_dwell_seconds], ['foPiGiveUp', fo.pi_give_up_seconds]]
+        .forEach(function (pair) {
+          var el = U.$(pair[0]);
+          if (el && pair[1] !== undefined) { el.value = pair[1]; U.text(pair[0] + 'Val', pair[1] + ' s'); }
+        });
+      var eng = s.engagement || {};
+      var engSel = U.$('engLevel');
+      if (engSel) engSel.value = eng.level || 'medium';
+
       renderHead(Store.state);
       painting = false;
     }
@@ -2638,6 +2706,27 @@ footer .sep{margin:0 7px;opacity:.6}
         U.$('ttsRate').addEventListener('change', function () {
           if (painting) return;
           patch({ tts: { rate: U.$('ttsRate').value } }, 'Speech rate updated').catch(function () {});
+        });
+
+        // Dual-camera failover + proactive engagement
+        U.$('foEnabled').addEventListener('change', function () {
+          if (painting) return;
+          patch({ camera_failover: { enabled: U.$('foEnabled').checked } },
+                U.$('foEnabled').checked ? 'It will come looking for you' : 'It only watches the PC camera now').catch(function () {});
+        });
+        var secFmt = function (v) { return v + ' s'; };
+        bindSlider('foPcNoFace', function () {
+          return { camera_failover: { pc_no_face_seconds: Number(U.$('foPcNoFace').value) } };
+        }, secFmt);
+        bindSlider('foPiDwell', function () {
+          return { camera_failover: { pi_max_dwell_seconds: Number(U.$('foPiDwell').value) } };
+        }, secFmt);
+        bindSlider('foPiGiveUp', function () {
+          return { camera_failover: { pi_give_up_seconds: Number(U.$('foPiGiveUp').value) } };
+        }, secFmt);
+        U.$('engLevel').addEventListener('change', function () {
+          if (painting) return;
+          patch({ engagement: { level: U.$('engLevel').value } }, 'Activity preference updated').catch(function () {});
         });
 
         setInterval(tickDnd, 1000);

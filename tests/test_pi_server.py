@@ -1,7 +1,9 @@
 import pytest
 from fastapi.testclient import TestClient
+import pi.server as pi_server
 from pi.server import app, SpeakRequest
 from pi import expression_display
+from pi.motion_serial import MotionCommandRejected, MotionTransportError, SerialAck
 from comm.auth import get_secret_headers
 
 # All POST endpoints require the X-Pet-Secret header (see auth middleware)
@@ -11,6 +13,27 @@ def test_health_check():
     response = client.get("/")
     assert response.status_code == 200
     assert response.json() == {"status": "ok", "msg": "Pi Hardware Server is running"}
+
+
+def test_motion_status_reads_live_esp32_state(monkeypatch):
+    class Bridge:
+        def query_status(self):
+            return {
+                "heading": "boot_left",
+                "heading_reliable": True,
+                "direction_remaining_seconds": {"right": 9.0},
+            }
+
+        def status(self):
+            return {"connected": True, "protocol": "V1"}
+
+    monkeypatch.setattr(pi_server, "_motion_bridge", Bridge())
+
+    response = client.get("/motion/status")
+
+    assert response.status_code == 200
+    assert response.json()["hardware"]["heading"] == "boot_left"
+    assert response.json()["hardware"]["direction_remaining_seconds"]["right"] == 9.0
 
 import subprocess
 
@@ -81,15 +104,111 @@ def test_speak_request_sanitizes_voice_and_rate():
     assert req_legacy.voice == ""
     assert req_legacy.rate == ""
 
-def test_move():
+def test_move(monkeypatch):
+    class Bridge:
+        def move(self, direction, duration, speed, quarter_turns):
+            assert (direction, duration, speed, quarter_turns) == ("forward", 1.0, 0.5, 0)
+            return SerialAck(1, "MOVE", ("forward", "1.000", "0.500", "9.000", "0"),
+                             "OK V1 1 MOVE forward 1.000 0.500 9.000 0")
+
+        def status(self):
+            return {"connected": True}
+
+    monkeypatch.setattr(pi_server, "_motion_bridge", Bridge())
     response = client.post("/move", json={"direction": "forward", "duration": 1.0, "speed": 0.5})
     assert response.status_code == 200
-    assert response.json()["status"] == "success"
+    assert response.json() == {
+        "status": "success",
+        "action": "move",
+        "direction": "forward",
+        "duration": 1.0,
+        "speed": 0.5,
+        "quarter_turns": 0,
+        "remaining_after_move_seconds": 9.0,
+        "esp32_ack": "OK V1 1 MOVE forward 1.000 0.500 9.000 0",
+    }
 
-def test_stop():
+
+def test_calibrated_turn_ignores_untrusted_duration_and_speed(monkeypatch):
+    class Bridge:
+        def move(self, direction, duration, speed, quarter_turns):
+            assert (direction, duration, speed, quarter_turns) == ("right", 2.0, 0.8, 2)
+            return SerialAck(
+                2,
+                "MOVE",
+                ("right", "2.000", "0.800", "-1.000", "2"),
+                "OK V1 2 MOVE right 2.000 0.800 -1.000 2",
+            )
+
+        def status(self):
+            return {"connected": True}
+
+    monkeypatch.setattr(pi_server, "_motion_bridge", Bridge())
+    monkeypatch.setattr(pi_server, "_TURN_90_SECONDS", 1.0)
+
+    response = client.post(
+        "/move",
+        json={
+            "direction": "right",
+            "duration": 0.1,
+            "speed": 0.1,
+            "quarter_turns": 2,
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["duration"] == 2.0
+    assert response.json()["speed"] == 0.8
+    assert response.json()["remaining_after_move_seconds"] is None
+
+def test_stop(monkeypatch):
+    class Bridge:
+        def stop(self, emergency):
+            assert emergency is True
+            return SerialAck(2, "STOP", ("1",), "OK V1 2 STOP 1")
+
+    monkeypatch.setattr(pi_server, "_motion_bridge", Bridge())
     response = client.post("/stop", json={"emergency": True})
     assert response.status_code == 200
-    assert response.json()["status"] == "success"
+    assert response.json() == {
+        "status": "success",
+        "action": "stop",
+        "emergency": True,
+        "esp32_ack": "OK V1 2 STOP 1",
+    }
+
+
+def test_move_returns_409_when_direction_budget_is_exhausted(monkeypatch):
+    class Bridge:
+        def move(self, *_args):
+            raise MotionCommandRejected(
+                "DIRECTION_BUDGET_EXHAUSTED",
+                "ERR V1 3 DIRECTION_BUDGET_EXHAUSTED forward",
+            )
+
+        def status(self):
+            return {"connected": True}
+
+    monkeypatch.setattr(pi_server, "_motion_bridge", Bridge())
+    response = client.post("/move", json={"direction": "forward"})
+
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "direction_budget_exhausted"
+
+
+def test_move_returns_503_when_esp32_is_unavailable(monkeypatch):
+    class Bridge:
+        def move(self, *_args):
+            raise MotionTransportError("ESP32 ACK timeout after 1.00s")
+
+        def status(self):
+            return {"connected": False, "last_error": "ACK timeout"}
+
+    monkeypatch.setattr(pi_server, "_motion_bridge", Bridge())
+    response = client.post("/move", json={"direction": "right"})
+
+    assert response.status_code == 503
+    assert response.json()["detail"]["code"] == "esp32_unavailable"
 
 @pytest.mark.parametrize(
     "expression",

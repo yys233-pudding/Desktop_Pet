@@ -21,7 +21,7 @@ trap 'kill "$SERVER_PID" 2>/dev/null' EXIT
 sleep 3
 
 echo "──────────────────────────────────────────────────────────"
-echo "  公网地址马上出现在下面（https://xxx.trycloudflare.com）"
-echo "  组员打开  <该地址>/app  即可；Ctrl+C 一键全停"
+echo "  The public URL appears below in a moment (https://xxx.trycloudflare.com)"
+echo "  Teammates open <that URL>/app; Ctrl+C stops the tunnel and the server"
 echo "──────────────────────────────────────────────────────────"
 cloudflared tunnel --url http://localhost:8001

@@ -17,6 +17,7 @@ from pydantic import ValidationError
 
 from comm.auth import get_secret_headers
 from pc import server
+from pc.camera_failover import CameraFailover
 from pc.server import EmotionState, _decision_signature
 
 DEEPFACE_CLASSES = ["happy", "sad", "angry", "neutral", "fear", "disgust", "surprise"]
@@ -108,7 +109,8 @@ def test_upload_dedup_skips_jitter_but_triggers_on_real_change(monkeypatch):
     monkeypatch.setattr(server, "LLM_PREVIEW_MODE", False)
     monkeypatch.setattr(server, "_pi_state", None)
     monkeypatch.setattr(server, "_pc_state", None)
-    monkeypatch.setattr(server, "_vision_state", None)
+    monkeypatch.setattr(server, "_vision_states", {})
+    monkeypatch.setattr(server, "_failover", CameraFailover(time.time()))
     monkeypatch.setattr(server, "_last_signature", None)
     monkeypatch.setattr(server, "_last_decision_at", None)
     monkeypatch.setattr(server, "LLM_MIN_INTERVAL_SECONDS", 0.0)
@@ -152,7 +154,7 @@ def test_latest_value_fusion_uses_independent_timestamps(monkeypatch):
     monkeypatch.setattr(server, "VISION_STALE_AFTER_SECONDS", 5.0)
     monkeypatch.setattr(server, "USAGE_STALE_AFTER_SECONDS", 15.0)
     monkeypatch.setattr(server, "_pi_state", None)
-    monkeypatch.setattr(server, "_vision_state", _vision_payload(captured_at=100.1))
+    monkeypatch.setattr(server, "_vision_states", {"pc_camera": _vision_payload(captured_at=100.1)})
     monkeypatch.setattr(server, "_pc_state", {
         "device": "pc_001",
         "timestamp": 101.7,
@@ -178,7 +180,7 @@ def test_stale_vision_is_marked_and_not_used_for_emotion(monkeypatch):
     monkeypatch.setattr(server, "VISION_STALE_AFTER_SECONDS", 5.0)
     monkeypatch.setattr(server, "_pi_state", None)
     monkeypatch.setattr(server, "_pc_state", None)
-    monkeypatch.setattr(server, "_vision_state", _vision_payload(captured_at=90.0))
+    monkeypatch.setattr(server, "_vision_states", {"pc_camera": _vision_payload(captured_at=90.0)})
 
     fusion = server._build_fusion_state(now=100.0)
 
@@ -202,7 +204,8 @@ def test_minimum_interval_delays_changed_state_until_next_update(monkeypatch):
     monkeypatch.setattr(server, "LLM_MIN_INTERVAL_SECONDS", 5.0)
     monkeypatch.setattr(server, "_pi_state", None)
     monkeypatch.setattr(server, "_pc_state", None)
-    monkeypatch.setattr(server, "_vision_state", None)
+    monkeypatch.setattr(server, "_vision_states", {})
+    monkeypatch.setattr(server, "_failover", CameraFailover(time.time()))
     monkeypatch.setattr(server, "_last_signature", None)
     monkeypatch.setattr(server, "_last_decision_at", None)
 
@@ -238,7 +241,8 @@ def test_llm_dry_run_does_not_call_cloud_agent(monkeypatch, caplog):
     monkeypatch.setattr(server, "LLM_MIN_INTERVAL_SECONDS", 0.0)
     monkeypatch.setattr(server, "_pi_state", None)
     monkeypatch.setattr(server, "_pc_state", None)
-    monkeypatch.setattr(server, "_vision_state", None)
+    monkeypatch.setattr(server, "_vision_states", {})
+    monkeypatch.setattr(server, "_failover", CameraFailover(time.time()))
     monkeypatch.setattr(server, "_last_signature", None)
     monkeypatch.setattr(server, "_last_decision_at", None)
 
@@ -277,7 +281,8 @@ def test_llm_preview_calls_once_without_normal_agent_or_pi(monkeypatch):
     monkeypatch.setattr(server, "LLM_MIN_INTERVAL_SECONDS", 0.0)
     monkeypatch.setattr(server, "_pi_state", None)
     monkeypatch.setattr(server, "_pc_state", None)
-    monkeypatch.setattr(server, "_vision_state", None)
+    monkeypatch.setattr(server, "_vision_states", {})
+    monkeypatch.setattr(server, "_failover", CameraFailover(time.time()))
     monkeypatch.setattr(server, "_last_signature", None)
     monkeypatch.setattr(server, "_last_decision_at", None)
 

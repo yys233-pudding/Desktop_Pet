@@ -26,7 +26,14 @@ import requests
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from comm.auth import get_secret_headers
-from voice.dialogue import DIALOGUE_IDLE_TIMEOUT, WAKE_PREFIX, split_wake_prefix
+from voice.dialogue import (
+    DIALOGUE_IDLE_TIMEOUT,
+    WAKE_PREFIX,
+    normalize_language,
+    phrase,
+    split_wake_prefix,
+    text_language,
+)
 
 # ── Configuration ───────────────────────────────────────────────────────────
 PC_BASE_URL = os.getenv("PC_BASE_URL", "").strip()
@@ -36,17 +43,30 @@ VOICE_URL = f"{PC_BASE_URL}/voice"
 SPEAK_URL = f"{PI_BASE_URL}/speak"
 
 SAMPLE_RATE = int(os.getenv("VOICE_SAMPLE_RATE", "48000"))
+# Whisper works at 16 kHz: downsampling here is a third of the upload and saves
+# the PC a resample. 0 uploads the microphone's native rate instead.
+UPLOAD_RATE = int(os.getenv("VOICE_UPLOAD_RATE", "16000"))
+# Removes fan/desk rumble below this before the clip is normalised; 0 = off.
+HIGHPASS_HZ = float(os.getenv("VOICE_HIGHPASS_HZ", "80"))
 VAD_ENERGY_THRESHOLD = float(os.getenv("VAD_ENERGY_THRESHOLD", "0.03"))
-VAD_SILENCE_TIMEOUT = float(os.getenv("VAD_SILENCE_TIMEOUT", "3.0"))
+VAD_SILENCE_TIMEOUT = float(os.getenv("VAD_SILENCE_TIMEOUT", "1.0"))
 VAD_MAX_DURATION = float(os.getenv("VAD_MAX_DURATION", "15.0"))
 VAD_PRE_SPEECH_BUFFER = float(os.getenv("VAD_PRE_SPEECH_BUFFER", "0.5"))
 SERVICE_RETRY_INTERVAL = float(os.getenv("SERVICE_RETRY_INTERVAL", "5.0"))
 DEBUG_MODE = os.getenv("DEBUG_MODE", "0") == "1"  # Set DEBUG_MODE=1 to save audio
 DEBUG_DIR = "/tmp/pet_pi_audio_debug"  # Save location
 VOICE_INPUT_DEVICE = os.getenv("VOICE_INPUT_DEVICE", "").strip()
+if VOICE_INPUT_DEVICE == "" or VOICE_INPUT_DEVICE.lower() in ("default", "none"):
+    VOICE_INPUT_DEVICE = None
+elif VOICE_INPUT_DEVICE.lstrip('-').isdigit():
+    VOICE_INPUT_DEVICE = int(VOICE_INPUT_DEVICE)
 
 # Pause recording during TTS playback to prevent echo
 _tts_playing = threading.Event()
+
+# Console-selected TTS voice/rate, refreshed from every /voice reply so the
+# short acknowledgements ("Yes?") use the same voice as the replies.
+_last_tts: dict = {}
 
 
 def wait_for_service(url: str, label: str) -> None:
@@ -78,17 +98,20 @@ def _print_audio_devices(sd) -> None:
         print(f"  ⚠️ Failed to read audio devices: {e}")
 
 
-def record_with_vad(speech_wait_timeout: float | None = None) -> bytes:
+def record_with_vad(speech_wait_timeout: float | None = None) -> tuple[bytes, int]:
     """
     Record with VAD (detect speech start, silence timeout to end).
-    Returns WAV format bytes.
+    Returns (WAV bytes, sample rate of those bytes) — the microphone records at
+    SAMPLE_RATE but the clip is uploaded at UPLOAD_RATE.
     """
     try:
         import sounddevice as sd
         import numpy as np
+
+        from voice.audio import prepare_for_upload
     except ImportError:
         print("  ❌ Need to install sounddevice: pip install sounddevice numpy")
-        return b""
+        return b"", SAMPLE_RATE
 
     _print_audio_devices(sd)
 
@@ -172,15 +195,16 @@ def record_with_vad(speech_wait_timeout: float | None = None) -> bytes:
 
     if not speech_frames:
         print("  ⚠️ No speech detected")
-        return b""
+        return b"", SAMPLE_RATE
 
     audio = np.concatenate(speech_frames, axis=0).flatten()
     duration = len(audio) / SAMPLE_RATE
     print(f"  ✅ Recording complete ({duration:.1f}s)")
 
-    # Convert to WAV bytes
-    wav_bytes = _numpy_to_wav(audio, SAMPLE_RATE)
-    return wav_bytes
+    # Downsample to what Whisper wants and drop the rumble, then WAV bytes
+    audio, upload_rate = prepare_for_upload(audio, SAMPLE_RATE, UPLOAD_RATE, HIGHPASS_HZ)
+    wav_bytes = _numpy_to_wav(audio, upload_rate)
+    return wav_bytes, upload_rate
 
 
 def _numpy_to_wav(audio, sample_rate) -> bytes:
@@ -238,38 +262,56 @@ def _numpy_to_wav(audio, sample_rate) -> bytes:
     return result
 
 
-def transcribe(wav_bytes: bytes) -> str:
-    """Send audio to PC server for recognition, return text."""
+def transcribe(wav_bytes: bytes, sample_rate: int = SAMPLE_RATE) -> dict:
+    """Send audio to PC server for recognition.
+
+    Returns ``{"text", "language", "rejected"}``; ``text`` is empty when the PC
+    dropped the clip and ``rejected`` says why ("no_speech" / "low_confidence").
+    An empty dict means the request itself failed, which is not the user's fault.
+    """
     audio_b64 = base64.b64encode(wav_bytes).decode("utf-8")
     try:
         print(f"  📤 Uploading {len(audio_b64)/1024:.1f}KB audio to {TRANSCRIBE_URL}")
         resp = requests.post(
             TRANSCRIBE_URL,
-            json={"audio": audio_b64, "sample_rate": SAMPLE_RATE},
+            json={"audio": audio_b64, "sample_rate": sample_rate},
             headers=get_secret_headers(),
             timeout=30,
         )
         if resp.status_code == 200:
             result = resp.json()
-            text = result.get("text", "")
+            text = result.get("text") or ""
+            rejected = result.get("rejected") or ""
             if not text:
-                print(f"  ⚠️ STT returned empty: full response={result}")
+                print(f"  ⚠️ STT returned empty ({rejected or 'no reason given'}): full response={result}")
             else:
                 print(f"  ✅ STT recognized: {text}")
-            return text
+            return {
+                "text": text,
+                # "" when detection failed; the caller keeps the last language.
+                "language": normalize_language(result.get("language")),
+                "rejected": rejected,
+            }
+        if resp.status_code == 423:
+            print("  ⏳ Robot is busy running a sequence; voice input skipped")
+            return {"text": "", "language": "", "rejected": "sequence_active"}
         print(f"  ❌ STT error HTTP {resp.status_code}: {resp.text[:100]}")
-        return ""
+        return {}
     except requests.RequestException as e:
         print(f"  ❌ STT request failed: {e}")
-        return ""
+        return {}
 
 
-def chat(text: str) -> dict:
-    """Send text to the PC LLM and return reply plus dialogue state."""
+def chat(text: str, language: str = "") -> dict:
+    """Send text to the PC LLM and return reply, dialogue state and voice hints.
+
+    ``language`` is what the recogniser heard, so the LLM answers in it; the
+    reply carries its own language back, which decides the speaking voice.
+    """
     try:
         resp = requests.post(
             VOICE_URL,
-            json={"text": text},
+            json={"text": text, "language": language},
             headers=get_secret_headers(),
             timeout=60,
         )
@@ -279,9 +321,16 @@ def chat(text: str) -> dict:
             speak_text = data.get("speak_text", "")
             if not speak_text:
                 speak_text = data.get("action", {}).get("result", "")
+            tts = data.get("tts") or {}
+            _last_tts.clear()
+            _last_tts.update(tts)
             return {
                 "reply": speak_text,
                 "dialogue_ended": bool(data.get("dialogue_ended", True)),
+                "tts": tts,
+                # Older PC builds send neither field: read the reply instead.
+                "language": normalize_language(data.get("language")) or text_language(speak_text),
+                "voice_key": str(data.get("voice_key") or ""),
             }
         if resp.status_code == 423:
             # Robot is mid-sequence. Back off silently — wake-word loop stays
@@ -295,13 +344,31 @@ def chat(text: str) -> dict:
         return {}
 
 
-def speak(text: str) -> bool:
-    """Call Pi local /speak endpoint to play voice. Pause recording during playback to prevent echo."""
+def speak(text: str, tts: "dict | None" = None, language: str | None = None,
+          voice_key: str = "") -> bool:
+    """Call Pi local /speak endpoint to play voice. Pause recording during playback to prevent echo.
+
+    ``tts`` carries the console's voice/rate preference (from the /voice reply);
+    when omitted the last received preference is reused.  ``language`` picks the
+    profile voice that can pronounce the text (inferred from it when omitted),
+    and ``voice_key`` lets the Pi play a pre-rendered clip for that key.
+    """
+    payload = {
+        "text": text,
+        "tone": "friendly",
+        "language": normalize_language(language) or text_language(text),
+    }
+    if voice_key:
+        payload["voice_key"] = voice_key
+    prefs = _last_tts if tts is None else tts
+    for key in ("voice", "rate"):
+        if prefs.get(key):
+            payload[key] = prefs[key]
     _tts_playing.set()  # Pause recording
     try:
         resp = requests.post(
             SPEAK_URL,
-            json={"text": text, "tone": "friendly"},
+            json=payload,
             headers=get_secret_headers(),
             timeout=30,
         )
@@ -329,6 +396,7 @@ def main():
     print(f"    VAD_ENERGY_THRESHOLD={VAD_ENERGY_THRESHOLD} (lower = more sensitive)")
     print(f"    VAD_SILENCE_TIMEOUT={VAD_SILENCE_TIMEOUT}s (silence timeout)")
     print(f"    VAD_PRE_SPEECH_BUFFER={VAD_PRE_SPEECH_BUFFER}s")
+    print(f"    VOICE_SAMPLE_RATE={SAMPLE_RATE}Hz → upload {UPLOAD_RATE or SAMPLE_RATE}Hz, high-pass {HIGHPASS_HZ:.0f}Hz")
     print(f"    VOICE_WAKE_PREFIX={WAKE_PREFIX!r}")
     print(f"    DIALOGUE_IDLE_TIMEOUT={DIALOGUE_IDLE_TIMEOUT}s")
     print(f"    DEBUG_MODE={'ON' if DEBUG_MODE else 'OFF'}")
@@ -341,13 +409,16 @@ def main():
     print("-" * 50)
 
     dialogue_active = False
+    # The language of the last thing the user said: what the canned phrases are
+    # spoken in until the recogniser reports something else.
+    last_language = "en"
 
     while True:
         try:
             # Dormant mode listens for the wake prefix.  An active dialogue
             # accepts follow-ups for a bounded time without requiring it again.
             wait_timeout = DIALOGUE_IDLE_TIMEOUT if dialogue_active else None
-            wav_bytes = record_with_vad(speech_wait_timeout=wait_timeout)
+            wav_bytes, upload_rate = record_with_vad(speech_wait_timeout=wait_timeout)
             if not wav_bytes:
                 if dialogue_active:
                     dialogue_active = False
@@ -356,11 +427,16 @@ def main():
 
             # 2. Recognize
             print(f"  ⏳ Recognizing (uploading {len(wav_bytes)/1024:.1f}KB audio)...")
-            text = transcribe(wav_bytes)
+            heard = transcribe(wav_bytes, upload_rate)
+            last_language = heard.get("language") or last_language
+            text = heard.get("text", "")
             if not text:
-                print("  ⚠️ No content recognized")
-                if dialogue_active:
-                    speak("Sorry, I didn't catch that.")
+                rejected = heard.get("rejected", "")
+                print(f"  ⚠️ No content recognized ({rejected or 'no reply from the PC'})")
+                # Somebody spoke but Whisper was unsure: worth asking again.
+                # Silence and noise stay silent, so the pet is not chatty.
+                if dialogue_active and rejected == "low_confidence":
+                    speak(phrase("not_caught", last_language), language=last_language)
                 continue
 
             if not dialogue_active:
@@ -371,7 +447,7 @@ def main():
                 dialogue_active = True
                 if not command:
                     print("  ✅ Wake prefix detected; dialogue opened")
-                    speak("Yes?")
+                    speak(phrase("wake_ack", last_language), language=last_language)
                     continue
                 text = command
             else:
@@ -379,7 +455,7 @@ def main():
                 awakened, command = split_wake_prefix(text)
                 if awakened:
                     if not command:
-                        speak("Yes?")
+                        speak(phrase("wake_ack", last_language), language=last_language)
                         continue
                     text = command
 
@@ -387,18 +463,19 @@ def main():
 
             # 3. LLM decision
             print("  ⏳ Thinking...")
-            result = chat(text)
+            result = chat(text, last_language)
             if not result:
                 print("  ⚠️ LLM no reply")
-                speak("Sorry, I didn't understand that.")
+                speak(phrase("not_understood", last_language), language=last_language)
                 dialogue_active = False
                 continue
             reply = str(result.get("reply", ""))
-            print(f"  💬 Pip: {reply}")
+            print(f"  💬 {WAKE_PREFIX}: {reply}")
 
-            # 4. Play
+            # 4. Play (in the reply's own language, with the console's
+            # voice/rate and the pre-rendered clip key, if any)
             if reply:
-                speak(reply)
+                speak(reply, result["tts"], result["language"], result["voice_key"])
 
             dialogue_active = not bool(result.get("dialogue_ended", True))
             if dialogue_active:
@@ -411,7 +488,7 @@ def main():
             break
         except Exception as e:
             print(f"  ❌ Exception: {e}")
-            speak("Something went wrong. Please try again.")
+            speak(phrase("error", last_language), language=last_language)
             continue
 
 

@@ -92,6 +92,25 @@ DEFAULT_SETTINGS: dict = {
     "dnd": {"scheduled": False, "start": "23:00", "end": "07:00", "until_ts": 0},
     "persona": {"preset": "gentle", "pet_name": "Tommy"},
     "tts": {"voice": "", "rate": ""},
+    # Dual-camera failover (arbiter in pc/camera_failover.py). PC camera is
+    # the preferred source; the Pi camera is the temporary search fallback.
+    "camera_failover": {
+        "enabled": True,
+        "pc_no_face_seconds": 5,     # PC 连续无人满 N 秒 → 切到 Pi 找人
+        "pi_max_dwell_seconds": 30,  # Pi 驻留上限，到点无条件回 PC 重探
+        "pi_give_up_seconds": 5,     # Pi 无人且已搜 N 秒 → 提前回 PC
+    },
+    # Proactive engagement: how long both cameras may see nobody before the
+    # LLM is nudged to speak up. t_absent only resets on a real detection.
+    "engagement": {"level": "medium"},   # off | low | medium | high
+}
+
+# engagement level → user-absence threshold in seconds (None = never nudge)
+ENGAGEMENT_ABSENT_SECONDS: dict[str, float | None] = {
+    "off": None,
+    "low": 1800.0,     # 30 min
+    "medium": 900.0,   # 15 min
+    "high": 300.0,     # 5 min
 }
 
 _TIME_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
@@ -241,6 +260,41 @@ def _validate_patch(patch: dict, current: dict) -> dict:
             tts["rate"] = rate
         out["tts"] = tts
 
+    if "camera_failover" in patch:
+        block = patch["camera_failover"]
+        if not isinstance(block, dict):
+            raise SettingsError("camera_failover must be an object")
+        failover = dict(out["camera_failover"])
+        if "enabled" in block:
+            failover["enabled"] = bool(block["enabled"])
+        bounds = {
+            "pc_no_face_seconds": (1, 60),
+            "pi_max_dwell_seconds": (5, 600),
+            "pi_give_up_seconds": (1, 120),
+        }
+        for name, (low, high) in bounds.items():
+            if name in block:
+                try:
+                    value = int(float(block[name]))
+                except (TypeError, ValueError):
+                    raise SettingsError(f"camera_failover.{name} must be a number")
+                failover[name] = max(low, min(value, high))
+        out["camera_failover"] = failover
+
+    if "engagement" in patch:
+        block = patch["engagement"]
+        if not isinstance(block, dict):
+            raise SettingsError("engagement must be an object")
+        engagement = dict(out["engagement"])
+        if "level" in block:
+            level = str(block["level"]).strip().lower()
+            if level not in ENGAGEMENT_ABSENT_SECONDS:
+                raise SettingsError(
+                    f"engagement.level must be one of {sorted(ENGAGEMENT_ABSENT_SECONDS)}"
+                )
+            engagement["level"] = level
+        out["engagement"] = engagement
+
     return out
 
 
@@ -306,6 +360,22 @@ def is_camera_enabled() -> bool:
 def is_voice_enabled() -> bool:
     with _lock:
         return bool(_settings["voice_enabled"])
+
+
+def engagement_threshold_s() -> float | None:
+    """User-absence threshold (seconds) for proactive LLM engagement.
+
+    None means the 'off' level — t_absent is tracked but never triggers.
+    """
+    with _lock:
+        level = _settings.get("engagement", {}).get("level", "medium")
+    return ENGAGEMENT_ABSENT_SECONDS.get(level)
+
+
+def camera_failover_config() -> dict:
+    """Live dual-camera failover config block for the arbiter."""
+    with _lock:
+        return _deep_copy(_settings.get("camera_failover", {}))
 
 
 def is_dnd_active(now: float | None = None) -> bool:

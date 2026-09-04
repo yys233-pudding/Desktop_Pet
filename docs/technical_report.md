@@ -375,15 +375,15 @@ but follow different graphs. Both are hand-built — we deliberately did not use
 ```mermaid
 stateDiagram-v2
     [*] --> BuildFusion
-    BuildFusion --> DecisionGate : unified state JSON
-    DecisionGate --> GatedOut : signature unchanged<br/>or cooldown active
-    DecisionGate --> Prompt    : fresh signal
+    BuildFusion --> DecisionGate : /fusion JSON
+    DecisionGate --> GatedOut : [unchanged<br/>or cooldown] /log skip
+    DecisionGate --> Prompt : [fresh sig<br/>cd ok] /build prompt
     GatedOut --> [*]
-    Prompt --> LLM : system prompt +<br/>fusion state
-    LLM --> Tools : tool_calls != []
-    LLM --> Done   : tool_calls == []
-    Tools --> LLM  : ToolMessage(s)
-    Tools --> Done : "FAILED:" -> reflect budget exhausted
+    Prompt --> LLM : /prompt + state
+    LLM --> Tools : [has tools] /run tools
+    LLM --> Done : [no tools] /record
+    Tools --> LLM : [FAILED<br/>retry>0] /retry
+    Tools --> Done : [retry out<br/>or OK] /record
     Done --> [*]
 ```
 
@@ -407,10 +407,11 @@ Why a state machine instead of a single prompt?
 ```mermaid
 stateDiagram-v2
     [*] --> Trim
-    Trim --> LLM : rolling history<br/>(auto-trimmed)
-    LLM --> Tools : tool_calls != []
-    LLM --> Speak : tool_calls == []
-    Tools --> LLM  : ToolMessage(s)
+    Trim --> LLM : [has hist] /trim
+    LLM --> Tools : [has tools] /run tools
+    LLM --> Speak : [no tools] /reply
+    Tools --> LLM : [FAILED<br/>retry>0] /retry
+    Tools --> Speak : [retry out<br/>or OK] /reply
     Speak --> [*]
 ```
 

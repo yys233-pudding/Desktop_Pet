@@ -43,7 +43,10 @@ _CONSOLE_HTML = os.path.join(_STATIC_DIR, "console.html")
 
 # Same env var and default as pc/tools.py, so console commands and LLM tool
 # calls always reach the same Pi.
-_PI_BASE = os.getenv("PI_BASE_URL", "http://10.21.31.23:8000")
+_PI_BASE = os.getenv("PI_BASE_URL", "").strip().rstrip("/")
+_TURN_90_SECONDS = max(
+    0.1, min(float(os.getenv("MOTION_TURN_90_SECONDS", "1.0")), 7.5)
+)
 
 # DeepFace native 7 classes — same contract as server.EmotionState.
 _DEEPFACE_EMOTIONS = ("happy", "sad", "angry", "neutral", "fear", "disgust", "surprise")
@@ -96,7 +99,7 @@ def _clamp(value, low: float, high: float, default: float) -> float:
         if value is None:
             return float(default)
         return max(low, min(float(value), high))
-    except (TypeError, ValueError):
+    except (AttributeError, TypeError, ValueError):
         return float(default)
 
 
@@ -124,24 +127,42 @@ def _guarded(handler):
 
 def _pi_post(endpoint: str, payload: dict, timeout: float):
     """Blocking POST to the Pi — always called through asyncio.to_thread."""
+    if not _PI_BASE:
+        raise requests.ConnectionError(
+            "PI_BASE_URL is not configured in the repository-root .env"
+        )
     return requests.post(
         f"{_PI_BASE}{endpoint}", json=payload,
         headers=get_secret_headers(), timeout=timeout,
     )
 
 
-async def _forward_to_pi(endpoint: str, payload: dict, timeout: float) -> JSONResponse | None:
+def _pi_response_body(response) -> dict:
+    try:
+        body = response.json()
+    except (AttributeError, TypeError, ValueError):
+        body = None
+    if isinstance(body, dict):
+        return body
+    return {"message": str(getattr(response, "text", ""))[:500]}
+
+
+async def _forward_to_pi(
+    endpoint: str, payload: dict, timeout: float,
+) -> tuple[dict | None, JSONResponse | None]:
     """Forward a command to the Pi off the event loop.
-    Returns None on success, or the 502 response to hand back to the caller."""
+    Returns (Pi JSON, None) on success, or (None, error response)."""
     try:
         resp = await asyncio.to_thread(_pi_post, endpoint, payload, timeout)
     except requests.RequestException as e:
-        return _err(502, f"Pi unreachable: {e}")
+        return None, _err(502, f"Pi unreachable: {e}")
     status = getattr(resp, "status_code", 200)
+    body = _pi_response_body(resp)
     if status != 200:
-        detail = str(getattr(resp, "text", ""))[:200]
-        return _err(502, f"Pi unreachable: HTTP {status} {detail}".strip())
-    return None
+        detail = body.get("detail", body)
+        outward_status = status if 400 <= status < 600 else 502
+        return None, _err(outward_status, f"Pi rejected command: HTTP {status} {detail}")
+    return body, None
 
 
 def _strip_think(text: str) -> str:
@@ -183,6 +204,13 @@ async def app_state():
     llm_ok = None if metrics["calls"] == 0 else (metrics["last_error"] is None)
     settings = console_state.get_settings()
 
+    # Dual-camera failover arbiter status (defensive: older builds lack it)
+    failover = None
+    try:
+        failover = srv._failover.status(now, srv._failover_cfg())
+    except Exception:  # noqa: BLE001
+        failover = None
+
     return {
         "ts": now,
         "pi_online": pi_age is not None and pi_age < _PI_ONLINE_S,
@@ -195,6 +223,7 @@ async def app_state():
             "last_error": metrics["last_error"],
         },
         "fusion": fusion,
+        "failover": failover,
         "gates": {
             "move": bool(settings["move_enabled"]),
             "camera": bool(settings["camera_enabled"]),
@@ -350,6 +379,8 @@ async def post_app_say(request: Request):
         tone = "friendly"
 
     payload = {"text": text, "tone": tone}
+    if preset:
+        payload["voice_key"] = preset   # Pi plays the pre-rendered clip when it matches
     # B8 preferences — only sent when set, so an older Pi keeps working.
     tts = console_state.get_settings().get("tts", {})
     if tts.get("voice"):
@@ -357,12 +388,12 @@ async def post_app_say(request: Request):
     if tts.get("rate"):
         payload["rate"] = tts["rate"]
 
-    failure = await _forward_to_pi("/speak", payload, 35)
+    pi_result, failure = await _forward_to_pi("/speak", payload, 35)
     if failure is not None:
         return failure
 
     logger.info("[Console] Spoke on Pi: %s", text[:60])
-    return {"code": 200, "msg": "ok", "text": text}
+    return {"code": 200, "msg": "ok", "text": text, "pi": pi_result}
 
 
 # ── B2 / B3: manual remote control ──────────────────────────────────────────
@@ -381,7 +412,7 @@ async def post_app_control(request: Request):
         expr = str(body.get("type") or "")
         if expr not in _EXPRESSIONS:
             return _err(400, f"type must be one of {sorted(_EXPRESSIONS)}")
-        failure = await _forward_to_pi("/set_expression", {"type": expr}, 5)
+        pi_result, failure = await _forward_to_pi("/set_expression", {"type": expr}, 5)
         if failure is not None:
             return failure
         console_state.record_decision(
@@ -390,7 +421,7 @@ async def post_app_control(request: Request):
              "result": "ok", "path": ["manual"]},
             None, note="Manual console action",
         )
-        return {"code": 200, "msg": "ok", "action": action}
+        return {"code": 200, "msg": "ok", "action": action, "pi": pi_result}
 
     if action not in _CONTROL_TOOLS:
         return _err(400, f"action must be one of {sorted(_CONTROL_TOOLS) + ['expression']}")
@@ -398,20 +429,41 @@ async def post_app_control(request: Request):
     is_move = action in _MOVE_ACTIONS
     if is_move and not console_state.is_move_enabled():
         return _err(403, "movement disabled")
+    if is_move:
+        from pc.sequence import is_sequence_active
+        if is_sequence_active():
+            return _err(423, "sequence active; stop it before manual movement")
 
     duration = round(_clamp(body.get("duration", 2.0), 0.1, 30.0, 2.0), 2)
     speed = round(_clamp(body.get("speed", 0.5), 0.0, 1.0, 0.5), 2)
 
     if is_move:
         endpoint = "/move"
-        payload = {"direction": action, "duration": duration, "speed": speed}
+        if action in {"left", "right"}:
+            # Manual left/right has the same reliable 90° meaning as voice.
+            duration, speed = round(_TURN_90_SECONDS, 3), 0.8
+            payload = {
+                "direction": action,
+                "duration": duration,
+                "speed": speed,
+                "quarter_turns": 1,
+            }
+        else:
+            payload = {"direction": action, "duration": duration, "speed": speed}
         args = {"duration": duration, "speed": speed}
     else:
         endpoint = "/stop"
         payload = {"emergency": True} if action == "emergency_stop" else {}
         args = {}
 
-    failure = await _forward_to_pi(endpoint, payload, 5)
+    if action in {"stop", "emergency_stop"}:
+        # Prevent the sequence worker from dispatching another step after a
+        # manual stop. Emergency determines the Pi stop strength, not whether
+        # the sequence should remain alive.
+        from pc.sequence import abort_sequence
+        abort_sequence(f"manual_{action}", stop_robot=False)
+
+    pi_result, failure = await _forward_to_pi(endpoint, payload, 5)
     if failure is not None:
         return failure
 
@@ -419,10 +471,18 @@ async def post_app_control(request: Request):
     console_state.record_decision(
         "manual", None,
         {"tool": _CONTROL_TOOLS[action], "args": args,
-         "result": "ok", "path": ["manual"]},
+         "result": pi_result or "ok", "path": ["manual"]},
         None, note="Manual console action",
     )
-    return {"code": 200, "msg": "ok", "action": action}
+    return {"code": 200, "msg": "ok", "action": action, "pi": pi_result}
+
+
+@router.post("/app/sequence/abort")
+@_guarded
+async def post_sequence_abort():
+    from pc.sequence import abort_sequence, snapshot
+    aborted = await asyncio.to_thread(abort_sequence, "manual", True)
+    return {"code": 200, "aborted": aborted, "sequence": snapshot()}
 
 
 # ── E1: simulated sensor injection ──────────────────────────────────────────
@@ -483,8 +543,8 @@ async def post_app_simulate(request: Request):
     srv._last_signature = None
     if hasattr(srv, "_last_decision_at"):
         srv._last_decision_at = None
-    if hasattr(srv, "_vision_state"):
-        srv._vision_state = None
+    if hasattr(srv, "_vision_states"):
+        srv._vision_states.clear()
 
     # `source` arrived with the state-machine work; stay callable either way.
     if "source" in inspect.signature(srv._handle_fusion).parameters:
@@ -550,14 +610,16 @@ def _check_env() -> dict:
         problems.append("OPENAI_BASE_URL is not set")
     if os.getenv("PET_SECRET", _DEFAULT_SECRET) == _DEFAULT_SECRET:
         problems.append("PET_SECRET is still the default value; set your own secret in .env")
-    if not os.getenv("PI_BASE_URL"):
-        notes.append(f"PI_BASE_URL is not set; using default {_PI_BASE}")
+    if not _PI_BASE:
+        problems.append("PI_BASE_URL is not set")
     return {"name": "env", "ok": not problems,
             "detail": "; ".join(problems + notes) or "Environment variables OK"}
 
 
 async def _check_pi() -> dict:
     started = time.time()
+    if not _PI_BASE:
+        return {"name": "pi", "ok": False, "detail": "PI_BASE_URL is not set", "latency_ms": 0.0}
     try:
         resp = await asyncio.to_thread(
             requests.get, f"{_PI_BASE}/", headers=get_secret_headers(), timeout=3,

@@ -2,17 +2,12 @@
 # Install: pip install -r requirements.txt
 
 # ── Core LLM SDK ───────────────────────────────────────────────────────────────
-openai>=1.0.0                # OpenAI-compatible API (MiniMax direct / LangGraph backend)
-anthropic                    # Anthropic Claude API (demo.py, LLM_PROVIDER=claude)
-# google-genai>=1.0.0        # Deprecated: original Vertex AI approach
+openai>=1.0.0                # OpenAI-compatible API (MiniMax / LangGraph backend); retries with backoff are built in
 
 # ── LangGraph Agent (used by pc/) ──────────────────────────────────────────────
 langgraph>=0.2.0
 langchain-openai>=0.1.0
 langchain-core>=0.2.0
-
-# ── Fault Tolerance ────────────────────────────────────────────────────────────
-tenacity>=8.2.0              # Exponential backoff retry
 
 # ── Environment Variables ──────────────────────────────────────────────────────
 python-dotenv>=1.0.0         # Load env vars from .env file
@@ -26,7 +21,6 @@ uvicorn>=0.29.0
 
 # ── Testing ────────────────────────────────────────────────────────────────────
 pytest>=7.4.0
-pytest-asyncio>=0.21.0       # Support async test cases
 
 # ── Voice Module ───────────────────────────────────────────────────────────────
 edge-tts                     # TTS cloud synthesis (requires network)

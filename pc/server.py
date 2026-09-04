@@ -12,7 +12,8 @@ Fused state format (for LLM):
 {
     "device": "raspberry_pi_01",
     "timestamp": 1778571200.0,
-    "emotion": {"emotion": "tired", "confidence": 0.91, "face_detected": true},
+    "emotion": {"emotion": "happy", "confidence": 0.91, "face_detected": true},
+    "presence": {"user_absent_s": 0, "engagement_threshold_s": 900, "active_camera": "pc_camera"},
     "robot":   {"edge_danger": false, "obstacle_detected": false, "safe_distance_cm": 24.5},
     "usage":   {"current_app": "VSCode", "continuous_time": 150.0, "today_total": 2700.0},
     "voice":   {"user_speaking": false, "last_command": "move forward"}
@@ -26,6 +27,7 @@ How to start (from project root):
 
 import json
 import logging
+import re
 import sys
 import os
 import threading
@@ -45,9 +47,20 @@ from typing import Optional, Literal
 from comm.auth import get_secret_headers, verify_secret, SECRET_HEADER
 from comm.vision_state import normalize_vision_snapshot
 from pc import console_state
+from pc.camera_failover import CameraFailover
 from pc.console import router as console_router
+from voice.dialogue import normalize_language, text_language
 
 load_dotenv()
+
+_STOP_COMMAND_RE = re.compile(
+    r"紧急停止|停下|停止|\b(?:emergency\s+stop|stop|halt)\b",
+    flags=re.IGNORECASE,
+)
+_NEGATED_STOP_RE = re.compile(
+    r"不要停|别停|\b(?:don't|do\s+not|never)\s+(?:stop|halt)\b",
+    flags=re.IGNORECASE,
+)
 
 
 def run_agent(state_str: str) -> dict:
@@ -62,10 +75,11 @@ def preview_agent_decision(state_str: str) -> dict:
     return _preview_agent_decision(state_str)
 
 
-def run_chat(text: str, history: list[dict], sensor_state: dict | None = None):
+def run_chat(text: str, history: list[dict], sensor_state: dict | None = None,
+             language: str | None = None):
     """Load the chat agent only when the voice endpoint is actually used."""
     from pc.agent import run_chat as _run_chat
-    return _run_chat(text, history, sensor_state)
+    return _run_chat(text, history, sensor_state, language)
 
 # ── Logging ─────────────────────────────────────────────────────────────────
 logging.basicConfig(
@@ -204,7 +218,10 @@ _pi_state: dict | None = None      # Latest Pi safety/voice + legacy emotion dat
 _pc_state: dict | None = None      # Latest PC usage data
 _pi_last_ts: float | None = None   # Last /pi/upload arrival (console A1 online light)
 _pc_last_ts: float | None = None   # Last /pc/upload arrival
-_vision_state: dict | None = None  # Latest device-independent Vision data
+# Per-source vision slots: two cameras can never overwrite each other, and the
+# failover arbiter alone decides which slot feeds the fused state.
+_vision_states: dict[str, dict] = {}
+_failover = CameraFailover(time.time())
 _last_signature: tuple | None = None   # Signature of the last decided state (dedup key)
 _last_decision_at: float | None = None  # Monotonic time of last LLM/dry-run decision
 _agent_lock = asyncio.Lock()       # One LLM run at a time (shared by sensor + voice paths)
@@ -265,17 +282,25 @@ def _freshness(captured_at: float, stale_after: float, now: float) -> tuple[int 
     return round(age_seconds * 1000), stale
 
 
+def _failover_cfg() -> dict:
+    """Live camera-failover config from the console settings (hot-reloadable)."""
+    return console_state.get_settings().get("camera_failover", {})
+
+
 def _build_fusion_state(now: float | None = None) -> dict | None:
     """Build latest-value fusion; sensor timestamps need not be synchronized."""
-    if _pi_state is None and _pc_state is None and _vision_state is None:
+    if _pi_state is None and _pc_state is None and not _vision_states:
         return None
 
     current_time = time.time() if now is None else now
 
-    # Prefer the independent Vision channel. Legacy PiData emotion remains a
-    # compatibility fallback until all Pi deployments migrate.
-    if _vision_state is not None:
-        vision = _vision_state
+    # Only the arbiter's active source feeds the fused emotion state. The
+    # standby camera's slot keeps its data but is never trusted. Legacy
+    # PiData emotion remains a compatibility fallback until all Pi
+    # deployments migrate to the dedicated Vision channel.
+    vision = _vision_states.get(_failover.active_source)
+    if vision is not None:
+        pass
     elif _pi_state is not None:
         legacy_emotion = _pi_state.get("emotion", {})
         legacy_face = bool(legacy_emotion.get("face_detected", False))
@@ -321,6 +346,18 @@ def _build_fusion_state(now: float | None = None) -> dict | None:
             "sequence": 0, "detector_status": "disabled",
         }
 
+    # Proactive engagement: t_absent grows while NEITHER camera sees a face
+    # (it is never reset by camera switching). Once it crosses the console's
+    # engagement threshold, the decision signature changes and the LLM gets a
+    # chance to speak up on its own.
+    camera_on = console_state.is_camera_enabled()
+    engagement_threshold = console_state.engagement_threshold_s()
+    presence = {
+        "user_absent_s": int(_failover.t_absent(current_time)) if camera_on else 0,
+        "engagement_threshold_s": engagement_threshold if camera_on else None,
+        "active_camera": _failover.active_source if camera_on else "disabled",
+    }
+
     safety = (_pi_state or {}).get("safe", (_pi_state or {}).get("safety", {}))
     voice_state = (_pi_state or {}).get("voice", {})
     robot = {
@@ -362,6 +399,7 @@ def _build_fusion_state(now: float | None = None) -> dict | None:
         "device": device,
         "timestamp": current_time,
         "emotion": emotion,
+        "presence": presence,
         "robot": robot,
         "usage": usage,
         "voice": {
@@ -377,11 +415,20 @@ def _decision_signature(fusion: dict) -> tuple:
     counters grow continuously, so they are bucketed to 300 s — the
     1800/3600/5400 thresholds are all multiples of 300, so a threshold
     crossing always changes the bucket and still triggers a decision.
+    user_absent_s is bucketed by the engagement threshold: one trigger when
+    the threshold is crossed, then one re-trigger per additional threshold.
     """
     emotion = fusion.get("emotion", {})
     robot = fusion.get("robot", {})
     usage = fusion.get("usage", {})
     voice = fusion.get("voice", {})
+    presence = fusion.get("presence", {})
+    threshold = presence.get("engagement_threshold_s") or 0
+    absent = presence.get("user_absent_s", 0) or 0
+    if threshold > 0 and absent >= threshold:
+        absent_bucket = 1 + int(absent // threshold)
+    else:
+        absent_bucket = 0
     return (
         emotion.get("source"),
         emotion.get("emotion"),
@@ -395,13 +442,21 @@ def _decision_signature(fusion: dict) -> tuple:
         int((usage.get("continuous_time") or 0) // 300),
         int((usage.get("today_total") or 0) // 300),
         voice.get("user_speaking"),
+        absent_bucket,
     )
 
 
 # ── Sensor-path voice playback ─────────────────────────────────────────────
-_PI_BASE = os.getenv("PI_BASE_URL", "http://10.21.31.23:8000")
+_PI_BASE = os.getenv("PI_BASE_URL", "").strip().rstrip("/")
 _VOICE_TOOLS = {"play_voice", "robot_speak"}
 _VALID_TONES = {"normal", "friendly", "warning"}
+
+
+def _tts_prefs() -> dict:
+    """Console-selected TTS voice/rate (B8) — only the non-empty fields, so an
+    older Pi that ignores unknown keys keeps working."""
+    tts = console_state.get_settings().get("tts", {}) or {}
+    return {key: tts[key] for key in ("voice", "rate") if tts.get(key)}
 
 
 def _play_action_on_pi(action: dict) -> None:
@@ -409,6 +464,9 @@ def _play_action_on_pi(action: dict) -> None:
     spoken. Sensor path only — the voice-chat path plays replies in
     pi/voice_loop.py, which has its own echo guard."""
     if not console_state.is_voice_enabled():
+        return
+    if not _PI_BASE:
+        logger.error("[Server] PI_BASE_URL is not configured; cannot play reminder")
         return
     tool = action.get("tool")
     text = (action.get("result") or "").strip()
@@ -421,14 +479,15 @@ def _play_action_on_pi(action: dict) -> None:
         tone = action.get("args", {}).get("tone", "friendly")
         if tone not in _VALID_TONES:
             tone = "friendly"
-    payload = {"text": text[:500], "tone": tone}
-    # B8 voice / rate preferences — only sent when set, so an older Pi that
-    # ignores unknown keys keeps working
-    tts = console_state.get_settings().get("tts", {})
-    if tts.get("voice"):
-        payload["voice"] = tts["voice"]
-    if tts.get("rate"):
-        payload["rate"] = tts["rate"]
+    # The Pi picks a voice that can pronounce the reminder; it would infer the
+    # same language from the text, but saying so keeps the two sides in step.
+    payload = {"text": text[:500], "tone": tone, "language": text_language(text)}
+    payload.update(_tts_prefs())
+    if tool == "play_voice":
+        # Lets the Pi play its pre-rendered clip for this key when the text matches
+        key = (action.get("args") or {}).get("message")
+        if isinstance(key, str) and key:
+            payload["voice_key"] = key
     try:
         requests.post(
             f"{_PI_BASE}/speak",
@@ -451,7 +510,7 @@ def health_check():
         "msg": "Desktop Pet LLM Server (LangGraph) is running",
         "pi_connected": _pi_state is not None,
         "pc_connected": _pc_state is not None,
-        "vision_connected": _vision_state is not None,
+        "vision_connected": bool(_vision_states),
         "llm_dry_run": LLM_DRY_RUN,
         "llm_preview_mode": LLM_PREVIEW_MODE,
         "llm_mode": current_llm_mode(),
@@ -479,16 +538,20 @@ async def _handle_fusion(source: str = "sensor") -> JSONResponse:
         fusion["usage"]["stale"],
     )
 
-    # Sequence-active gate: a multi-step behavior is running; sensor
-    # decisions must not interrupt it. edge_danger is handled inside the
-    # executor worker (it aborts and posts /stop itself), so we skip here
-    # unconditionally. Dedup/interval state is deliberately untouched so
-    # the same fusion can still trigger a fresh decision once the sequence
-    # ends.
+    # Sequence-active gate: a multi-step behavior owns motion until
+    # completion; sensor decisions must not interrupt it. The executor worker
+    # checks edge danger continuously and posts an emergency stop without
+    # another LLM call, so we skip here unconditionally. Dedup/interval state
+    # is deliberately untouched so the same fusion can still trigger a fresh
+    # decision once the sequence ends.
     from pc.sequence import is_sequence_active
     if is_sequence_active():
         logger.info("[Server] sequence active, decision skipped")
-        return JSONResponse(content={"code": 200, "msg": "sequence active, decision skipped"})
+        return JSONResponse(content={
+            "code": 200,
+            "msg": "sequence active, sensor decision skipped",
+            "fusion_state": fusion,
+        })
 
     # Do Not Disturb (C2): the sensor path stays silent, but the emergency
     # path is never blocked. Dedup/interval state is deliberately untouched so
@@ -617,27 +680,69 @@ async def _handle_fusion(source: str = "sensor") -> JSONResponse:
 # ── Endpoint 1: Receive device-independent Vision Data ─────────────────────
 @app.post("/vision/upload")
 async def upload_vision_data(data: VisionState):
-    """Receive the latest standardized Vision snapshot from any camera source."""
-    global _vision_state
-    _vision_state = normalize_vision_snapshot(data.model_dump(), allow_legacy=False)
+    """Receive the latest standardized Vision snapshot from any camera source.
+
+    Snapshots are stored per source (no cross-camera overwrite) and the
+    failover arbiter observes every upload from the active source.
+    """
+    snapshot = normalize_vision_snapshot(data.model_dump(), allow_legacy=False)
+    source = snapshot["source"]
+    now = time.time()
+    _vision_states[source] = snapshot
+
+    switched = _failover.observe(
+        source, snapshot["face_detected"], now, _failover_cfg()
+    )
+    if switched:
+        logger.info(
+            "[Failover] camera switched → %s (reason=%s, t_absent=%.0fs)",
+            _failover.active_source,
+            _failover.last_switch_reason,
+            _failover.t_absent(now),
+        )
+
     logger.info(
-        "[Vision] update received: source=%s seq=%s status=%s face=%s emotion=%s",
-        _vision_state["source"],
-        _vision_state["sequence"],
-        _vision_state["detector_status"],
-        _vision_state["face_detected"],
-        _vision_state["dominant_emotion"],
+        "[Vision] update received: source=%s seq=%s status=%s face=%s emotion=%s%s",
+        snapshot["source"],
+        snapshot["sequence"],
+        snapshot["detector_status"],
+        snapshot["face_detected"],
+        snapshot["dominant_emotion"],
+        "" if source == _failover.active_source else " (standby, not fused)",
     )
 
-    # Emotion history is only kept while the camera gate is on (privacy)
-    if console_state.is_camera_enabled():
+    # Emotion history is only kept while the camera gate is on (privacy), and
+    # only from the active source so the two cameras never mix in one curve.
+    if console_state.is_camera_enabled() and source == _failover.active_source:
         console_state.record_emotion({
-            "emotion": _vision_state.get("dominant_emotion") or "neutral",
-            "confidence": _vision_state.get("confidence") or 0,
-            "face_detected": bool(_vision_state.get("face_detected")),
+            "emotion": snapshot.get("dominant_emotion") or "neutral",
+            "confidence": snapshot.get("confidence") or 0,
+            "face_detected": bool(snapshot.get("face_detected")),
         })
 
     return await _handle_fusion()
+
+
+# ── Camera failover arbiter status (polled by both camera workers) ─────────
+@app.get("/vision/active")
+def vision_active():
+    """Which camera should be running right now.
+
+    GET endpoints are unauthenticated by design, so the Pi worker can poll
+    this every couple of seconds. The poll doubles as the arbiter's
+    time-driven tick: a silent active source still hits its give-up / dwell
+    edges even though no observe() events arrive.
+    """
+    now = time.time()
+    cfg = _failover_cfg()
+    switched = _failover.tick(now, cfg, stale_after=VISION_STALE_AFTER_SECONDS)
+    if switched:
+        logger.info(
+            "[Failover] camera switched → %s (reason=%s, via tick)",
+            _failover.active_source,
+            _failover.last_switch_reason,
+        )
+    return _failover.status(now, cfg)
 
 
 # ── Endpoint 2: Receive Raspberry Pi Data ──────────────────────────────────
@@ -654,7 +759,7 @@ async def upload_pi_data(data: PiData):
 
     # Legacy bundled emotion: only recorded while the camera gate is on and
     # no dedicated vision channel is pushing (which records in /vision/upload)
-    if _vision_state is None and console_state.is_camera_enabled():
+    if not _vision_states and console_state.is_camera_enabled():
         console_state.record_emotion(_pi_state.get("emotion") or {})
 
     return await _handle_fusion()
@@ -693,7 +798,10 @@ async def voice_command(request: Request):
     Receive voice-recognized text and pass it to the Chat Agent with memory.
     Supports multi-turn conversation; the Agent can remember previous chat content and user state.
 
-    Body: {"text": "hello"}
+    Body: {"text": "hello", "language": "en" | "zh" (optional, from /transcribe)}
+    Returns the spoken reply plus "language" (the language of that reply, so the
+    Pi picks a voice that can pronounce it) and "voice_key" for a play_voice
+    action (the Pi may own a pre-rendered clip for it).
     """
     if not console_state.is_voice_enabled():
         return JSONResponse(status_code=403,
@@ -710,13 +818,58 @@ async def voice_command(request: Request):
     try:
         body = await request.json()
         text = body.get("text", "").strip()[:500]  # Truncate to prevent injection
+        # What the recogniser heard; anything we don't speak is dropped.
+        language = normalize_language(body.get("language"))
     except Exception as e:
         return JSONResponse(status_code=400, content={"code": 400, "msg": "Invalid JSON"})
 
     if not text:
         return JSONResponse(status_code=400, content={"code": 400, "msg": "text must not be empty"})
 
-    logger.info("[Server] Received voice input: %s", text)
+    from pc import sequence as sequence_mod
+    if sequence_mod.is_sequence_active():
+        # Voice remains a safety channel during choreography. Ordinary chat is
+        # locked, but a clear stop command bypasses the LLM and stops now.
+        if _STOP_COMMAND_RE.search(text) and not _NEGATED_STOP_RE.search(text):
+            sequence_mod.abort_sequence("voice_stop", stop_robot=False)
+            from pc.tools import emergency_stop
+            result = await asyncio.to_thread(emergency_stop.invoke, {})
+            failed = str(result).startswith("FAILED:")
+            reply = (
+                "停止失败，请立即手动断开电机电源。"
+                if failed and language == "zh"
+                else "Stop failed. Disconnect motor power immediately."
+                if failed
+                else "已停止。"
+                if language == "zh"
+                else "Stopped."
+            )
+            action = {
+                "tool": "emergency_stop",
+                "args": {},
+                "result": str(result),
+                "speak_text": reply,
+                "dialogue_ended": True,
+                "path": ["sequence", "voice_stop"],
+            }
+            console_state.record_decision(
+                "chat", None, action, 0.0, note=f'User said: "{text[:60]}"'
+            )
+            return JSONResponse(content={
+                "code": 200,
+                "msg": "Sequence stopped",
+                "speak_text": reply,
+                "dialogue_ended": True,
+                "language": text_language(reply),
+                "tts": _tts_prefs(),
+                "action": action,
+            })
+        return JSONResponse(
+            status_code=423,
+            content={"code": 423, "msg": "busy executing sequence"},
+        )
+
+    logger.info("[Server] Received voice input (%s): %s", language or "unknown", text)
 
     try:
         with _chat_lock:
@@ -727,8 +880,12 @@ async def voice_command(request: Request):
         # reminder and a chat reply can't be decided (and spoken) in parallel
         async with _agent_lock:
             chat_started = time.monotonic()
+            # The language is only forwarded once the recogniser named one, so
+            # a caller that never sends it (the console's text chat) reaches
+            # the agent exactly as before.
             action, updated_history = await asyncio.to_thread(
-                run_chat, text, current_history, current_state
+                run_chat, text, current_history, current_state,
+                **({"language": language} if language else {})
             )
             chat_latency_ms = (time.monotonic() - chat_started) * 1000
 
@@ -760,7 +917,11 @@ async def voice_command(request: Request):
     llm_reply = action.get("speak_text", "")
     voice_tools = {"play_voice", "robot_speak"}
 
-    if tool in voice_tools:
+    if tool == "execute_sequence" and (action.get("args") or {}).get("pre_speak"):
+        # The background worker owns pre/post speech; avoid saying the LLM's
+        # acknowledgement over the same speaker at the same time.
+        speak_text = ""
+    elif tool in voice_tools:
         speak_text = tool_result
     else:
         speak_text = llm_reply
@@ -768,13 +929,25 @@ async def voice_command(request: Request):
     logger.info("[Server] speak_text='%s' (tool=%s, tool_result='%s', llm_reply='%s')",
                 speak_text, tool, tool_result[:50], llm_reply[:50])
 
-    return JSONResponse(content={
+    payload = {
         "code": 200,
         "msg": "Chat complete",
         "speak_text": speak_text,
         "dialogue_ended": bool(action.get("dialogue_ended", True)),
+        # Read off the reply itself: the model is asked to answer in the user's
+        # language but is never trusted to have done so.
+        "language": text_language(speak_text),
+        # Console voice/rate so the Pi dialogue loop speaks with the same voice
+        # as sensor reminders; empty when nothing is selected.
+        "tts": _tts_prefs(),
         "action": action,
-    })
+    }
+    if tool == "play_voice":
+        # Lets the Pi play its pre-rendered clip for this key when the text matches
+        key = (action.get("args") or {}).get("message")
+        if isinstance(key, str) and key:
+            payload["voice_key"] = key
+    return JSONResponse(content=payload)
 
 
 # ── Endpoint 5: Speech Recognition (receive audio, return text) ─────────────
@@ -784,7 +957,9 @@ async def transcribe_audio(request: Request):
     Receive audio recorded by Pi (base64 WAV), recognize with Whisper, return text.
 
     Body: {"audio": "<base64-encoded WAV data>", "sample_rate": 16000}
-    Returns: {"text": "recognized text"}
+    Returns: {"text": "recognized text", "language": "en", "confidence": {...},
+              "rejected": null | "no_speech" | "low_confidence"}
+    ``text`` is empty when the clip was rejected, so noise never reaches the LLM.
     """
     if not console_state.is_voice_enabled():
         return JSONResponse(status_code=403,
@@ -820,21 +995,20 @@ async def transcribe_audio(request: Request):
             tmp_path = f.name
             f.write(audio_bytes)
 
-        # Whisper recognition
-        from voice.stt import STT_INITIAL_PROMPT, STT_LANGUAGE, _load_model
-        model = _load_model()
-        options = {
-            "language": STT_LANGUAGE,
-            "fp16": False,
-            "condition_on_previous_text": False,
-        }
-        if STT_INITIAL_PROMPT:
-            options["initial_prompt"] = STT_INITIAL_PROMPT
-        result = model.transcribe(tmp_path, **options)
-        text = result["text"].strip()
+        # Whisper recognition; language policy, decoding options and confidence
+        # gating all live in voice/stt.py
+        from voice import stt
+        result = stt.transcribe_file(stt._load_model(), tmp_path)
 
-        logger.info("[Server] STT recognized: %s", text)
-        return JSONResponse(content={"code": 200, "text": text})
+        logger.info("[Server] STT recognized (%s, rejected=%s): %s",
+                    result["language"], result["rejected"] or "no", result["raw_text"])
+        return JSONResponse(content={
+            "code": 200,
+            "text": result["text"],
+            "language": result["language"],
+            "confidence": result["confidence"],
+            "rejected": result["rejected"],
+        })
 
     except Exception as e:
         logger.error("[Server] STT failed: %s", e, exc_info=True)
@@ -890,10 +1064,12 @@ if __name__ == "__main__":
     print(f"   Listening: http://0.0.0.0:8001")
     print("   Endpoints: POST /pi/upload    (Raspberry Pi data)")
     print("              POST /vision/upload (Vision snapshot)")
+    print("              GET  /vision/active (camera failover arbiter)")
     print("              POST /pc/upload    (PC app data)")
     print("              POST /voice        (text chat)")
     print("              POST /transcribe   (audio → text)")
     print("   Console:   http://0.0.0.0:8001/app")
     print("   Press Ctrl+C to stop")
     print("=" * 55)
-    uvicorn.run("pc.server:app", host="0.0.0.0", port=8001, reload=False)
+    #uvicorn.run("pc.server:app", host="0.0.0.0", port=8001, reload=False)
+    uvicorn.run("pc.server:app", host="0.0.0.0", port=8001, reload=False, access_log=False)
