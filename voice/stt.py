@@ -35,40 +35,64 @@ import threading
 import time
 import numpy as np
 
-from voice.dialogue import get_wake_prefix
+from voice.dialogue import wake_name
 
 logger = logging.getLogger(__name__)
 
 # Whisper model size (adjustable via environment variable)
 # tiny=39MB fastest | base=140MB recommended | small=460MB more accurate
 WHISPER_MODEL = os.getenv("WHISPER_MODEL", "base")
-STT_LANGUAGE = os.getenv("STT_LANGUAGE", "en").strip().lower() or "en"
 
-# Module-level attribute kept for backward compatibility (tests reference it
-# via monkeypatch.setattr). Whether the value is an env-var override or a
-# derived default is tracked separately so transcribe() can rebuild the
-# default from the current WAKE_PREFIX on every call.
+# Language policy.
+#   "en" / "zh"  force one language
+#   "auto"       detect the language of each utterance, but only among
+#                STT_LANGUAGES, so a one-second clip can never be mis-detected
+#                as some unrelated language and come back as garbage.
+STT_LANGUAGE = os.getenv("STT_LANGUAGE", "en").strip().lower() or "en"
+STT_LANGUAGES = tuple(
+    code.strip().lower()
+    for code in os.getenv("STT_LANGUAGES", "en,zh").split(",")
+    if code.strip()
+) or ("en", "zh")
+
+# Beam-search width. 5 is what the whisper CLI uses by default and is clearly
+# more accurate than greedy decoding on short far-field commands; 0/1 = greedy.
+STT_BEAM_SIZE = max(0, int(os.getenv("STT_BEAM_SIZE", "5") or 0))
+
+# An explicit STT_INITIAL_PROMPT always wins; otherwise a short prompt in the
+# language being decoded biases Whisper toward the pet's name.  The default is
+# rebuilt from the live wake name on every call, so renaming the pet in the web
+# console reaches Whisper without a restart.  STT_INITIAL_PROMPT stays a
+# module-level attribute because tests reference it via monkeypatch.setattr.
 _STT_INITIAL_PROMPT_OVERRIDE = os.getenv("STT_INITIAL_PROMPT", "").strip()
-_DEFAULT_PROMPT_TEMPLATE = "English speech. The desktop pet's name is {name}."
-_DEFAULT_PROMPT_AT_LOAD = _DEFAULT_PROMPT_TEMPLATE.format(name=get_wake_prefix())
+
+
+def _default_prompt(language: str | None) -> str:
+    """Per-language default prompt, rebuilt from the live wake name(s)."""
+    en_name = wake_name("en")
+    zh_name = wake_name("zh")
+    if language == "zh":
+        # Both spellings when the pet has a Chinese alias, so Whisper keeps the
+        # name intact whichever script it writes.  Plain commas only: Whisper
+        # copies the prompt's punctuation into its output.
+        if zh_name != en_name:
+            return f"桌面宠物的名字是{zh_name}，也叫 {en_name}。"
+        return f"桌面宠物的名字是{zh_name}。"
+    return f"The desktop pet's name is {en_name}."
+
+
+_DEFAULT_PROMPT_AT_LOAD = _default_prompt("en")
 STT_INITIAL_PROMPT = _STT_INITIAL_PROMPT_OVERRIDE or _DEFAULT_PROMPT_AT_LOAD
 
-
-def _effective_initial_prompt() -> str:
-    """The prompt actually used by transcribe() right now.
-
-    Priority:
-    1. ``STT_INITIAL_PROMPT`` env var (highest — set once at boot).
-    2. Anything monkey-patched onto ``STT_INITIAL_PROMPT`` after import
-       (used by tests to inject a controlled value).
-    3. The default rebuilt from the live ``WAKE_PREFIX`` so persona changes
-       from the web console propagate to Whisper on the next call.
-    """
-    if _STT_INITIAL_PROMPT_OVERRIDE:
-        return _STT_INITIAL_PROMPT_OVERRIDE
-    if STT_INITIAL_PROMPT and STT_INITIAL_PROMPT != _DEFAULT_PROMPT_AT_LOAD:
-        return STT_INITIAL_PROMPT
-    return _DEFAULT_PROMPT_TEMPLATE.format(name=get_wake_prefix())
+# ── Confidence gating ───────────────────────────────────────────────────────
+# Whisper happily invents text for silence or room noise.  A clip is dropped
+# when it is probably not speech at all, or when the decoder was unsure.
+# no_speech_prob above this is "nobody spoke".
+STT_NO_SPEECH_THRESHOLD = float(os.getenv("STT_NO_SPEECH_THRESHOLD", "0.6"))
+# Mean per-token log probability below this is a guess, not a transcription.
+STT_LOGPROB_THRESHOLD = float(os.getenv("STT_LOGPROB_THRESHOLD", "-1.0"))
+# gzip compression ratio above this means repeated text ("thank you thank you...").
+STT_COMPRESSION_RATIO_THRESHOLD = float(os.getenv("STT_COMPRESSION_RATIO_THRESHOLD", "2.4"))
 
 # ── VAD Configuration (fine-tunable via environment variables) ──────────────
 # Volume threshold: above this value is considered "speaking" (RMS energy value, float32 range 0~1)
@@ -118,10 +142,20 @@ def resolve_language(model, audio_path: str, requested: str | None = None) -> st
 
 
 def initial_prompt_for(language: str | None) -> str:
-    """The initial prompt for one clip: explicit env value, else per-language default."""
-    if STT_INITIAL_PROMPT:
+    """The initial prompt for one clip: explicit value, else per-language default.
+
+    Priority:
+    1. ``STT_INITIAL_PROMPT`` env var (highest — captured once at boot).
+    2. Anything monkey-patched onto ``STT_INITIAL_PROMPT`` after import
+       (used by tests to inject a controlled value).
+    3. The per-language default rebuilt from the live wake name, so persona
+       changes from the web console propagate to Whisper on the next call.
+    """
+    if _STT_INITIAL_PROMPT_OVERRIDE:
+        return _STT_INITIAL_PROMPT_OVERRIDE
+    if STT_INITIAL_PROMPT and STT_INITIAL_PROMPT != _DEFAULT_PROMPT_AT_LOAD:
         return STT_INITIAL_PROMPT
-    return _DEFAULT_PROMPTS.get(language or "en", _DEFAULT_PROMPTS["en"])
+    return _default_prompt(language)
 
 
 def transcribe_options(language: str | None) -> dict:
@@ -484,19 +518,9 @@ def transcribe(audio: np.ndarray, sample_rate: int = 16000,
 
     try:
         sf.write(tmp_path, audio, sample_rate)
-        options = {
-            "language": language,
-            "fp16": False,
-            "condition_on_previous_text": False,
-        }
-        # Always rebuild from current state so WAKE_PREFIX changes take effect.
-        prompt = _effective_initial_prompt()
-        if prompt:
-            options["initial_prompt"] = prompt
-        result = model.transcribe(tmp_path, **options)
-        text = result["text"].strip()
-        logger.info("[STT] Recognition result: %s", text)
-        return text
+        # Route through transcribe_file so every clip gets the language policy,
+        # confidence gating and the prompt-echo guard.
+        return transcribe_file(model, tmp_path, language)["text"]
     finally:
         try:
             os.unlink(tmp_path)
