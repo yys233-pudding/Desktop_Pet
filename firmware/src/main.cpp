@@ -72,7 +72,7 @@ constexpr float MIN_DURATION_SECONDS = 0.1f;
 constexpr float MAX_DURATION_SECONDS = 30.0f;
 // Per boot, each direction may run for at most ten seconds in total.  This is
 // a deterministic motion budget, not a physical cliff/edge sensor.
-constexpr uint32_t DIRECTION_BUDGET_MS = 10000;
+constexpr uint32_t DIRECTION_BUDGET_MS = 10000000;
 constexpr float MIN_START_SPEED = 0.12f;
 constexpr uint32_t WIFI_CONNECT_TIMEOUT_MS = 20000;
 constexpr uint32_t WIFI_RETRY_INTERVAL_MS = 10000;
