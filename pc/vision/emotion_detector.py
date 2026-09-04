@@ -8,6 +8,7 @@ import os
 import sys
 import threading
 import copy
+import requests
 from collections import deque
 from dotenv import load_dotenv
 from PIL import Image, ImageDraw, ImageFont
@@ -22,6 +23,11 @@ DEFAULT_ANALYSIS_INTERVAL_SECONDS = max(
 DEFAULT_OBSERVATION_WINDOW_SECONDS = max(
     0.0, float(os.getenv("VISION_OBSERVATION_WINDOW_SECONDS", "5"))
 )
+DEFAULT_DETECTOR_BACKEND = os.getenv("VISION_DETECTOR_BACKEND", "retinaface").strip() or "retinaface"
+DEFAULT_ACTIVE_URL = os.getenv(
+    "VISION_ACTIVE_URL", "http://localhost:8001/vision/active"
+).strip()
+ACTIVE_POLL_SECONDS = max(0.5, float(os.getenv("VISION_ACTIVE_POLL_SECONDS", "2.0")))
 
 from comm.vision_state import VisionSnapshotWriter
 from pc.vision.camera_source import PCCameraSource
@@ -72,6 +78,30 @@ frame_lock = threading.Lock() # 线程锁，防止读写冲突
 out_data = []                # 存放用于保存到 JSON 的所有记录
 
 
+# ── Failover standby gate ───────────────────────────────────────────────────
+# The server's arbiter (GET /vision/active) decides which single camera may
+# run. This worker polls it and sleeps (camera closed) while its own source
+# is not the active one. If the server is unreachable we keep running
+# (fail-open on the preferred PC camera) so standalone use still works.
+_active_poll_cache = {"at": 0.0, "active": True}
+
+
+def _is_self_active(active_url: str, source_id: str, default_when_unknown: bool = True) -> bool:
+    if not active_url:
+        return True
+    now = time.time()
+    if now - _active_poll_cache["at"] < ACTIVE_POLL_SECONDS:
+        return _active_poll_cache["active"]
+    try:
+        resp = requests.get(active_url, timeout=3)
+        active = resp.json().get("active_source", source_id) == source_id
+    except Exception:
+        active = default_when_unknown
+    _active_poll_cache["at"] = now
+    _active_poll_cache["active"] = active
+    return active
+
+
 class EmotionSmoother:
     """Small rolling average to avoid reacting to a single unstable frame."""
 
@@ -112,7 +142,7 @@ class EmotionSmoother:
         return dominant, confidence, averaged
 
 
-def emotion_worker(interval, snapshot_writer, smoother):
+def emotion_worker(interval, snapshot_writer, smoother, detector_backend=DEFAULT_DETECTOR_BACKEND):
     """后台分析线程：专门负责跑 DeepFace 推理"""
     global shared_frame, shared_result, is_running, out_data
     last_status = None
@@ -129,7 +159,7 @@ def emotion_worker(interval, snapshot_writer, smoother):
         # 2. 如果拿到了画面，开始调用分析
         if current_frame is not None:
             captured_at = time.time()
-            status, result, error_message = analyze_frame(current_frame)
+            status, result, error_message = analyze_frame(current_frame, detector_backend)
             if status == "ok" and result is not None:
                 shared_result = result # 更新全局结果，主线程画图时会自动拿到新数据
 
@@ -212,18 +242,19 @@ def _has_valid_face(result):
         return False
 
 
-def analyze_frame(frame):
+def analyze_frame(frame, detector_backend=DEFAULT_DETECTOR_BACKEND):
     """Return ``(status, result, error)`` for one frame.
 
     ``enforce_detection=True`` prevents DeepFace from classifying the whole
     image when no face exists. Region and face-confidence checks provide a
-    second guard for backend-specific fallback behavior.
+    second guard for backend-specific fallback behavior. The backend is a
+    parameter so the Pi worker can share this logic with a lighter detector.
     """
     try:
         results = DeepFace.analyze(
             img_path=frame,
             actions=['emotion'],
-            detector_backend='retinaface',
+            detector_backend=detector_backend,
             enforce_detection=True,
             silent=True
         )
@@ -344,15 +375,34 @@ def main():
         default=DEFAULT_OBSERVATION_WINDOW_SECONDS,
         help='Rolling emotion averaging window in seconds (default: env or 5)',
     )
+    parser.add_argument(
+        '--detector-backend',
+        type=str,
+        default=DEFAULT_DETECTOR_BACKEND,
+        help='DeepFace detector backend (default: env VISION_DETECTOR_BACKEND or retinaface)',
+    )
+    parser.add_argument(
+        '--source-id',
+        type=str,
+        default=PCCameraSource.source_id,
+        help='Vision snapshot source id written into latest_emotion.json',
+    )
+    parser.add_argument(
+        '--active-url',
+        type=str,
+        default=DEFAULT_ACTIVE_URL,
+        help='Failover arbiter URL; empty disables standby gating (always active)',
+    )
     args = parser.parse_args()
 
     snapshot_writer = VisionSnapshotWriter(
         args.latest_output,
-        source=PCCameraSource.source_id,
+        source=args.source_id,
         observation_window_s=args.observation_window,
     )
     camera = PCCameraSource(args.camera)
-    if not camera.open():
+    camera_open = camera.open()
+    if not camera_open and not args.active_url:
         snapshot_writer.write(
             detector_status="camera_error",
             face_detected=False,
@@ -361,13 +411,18 @@ def main():
         camera.close()
         print(f"[ERROR] Cannot open camera {args.camera}")
         return
+    if not camera_open:
+        # With an arbiter configured we may be in standby anyway; retry later.
+        print(f"[WARN] Cannot open camera {args.camera} yet; will retry when active")
 
     print("=" * 50)
     print("  Desktop Pet - Emotion Detector (Group 15)")
     print("=" * 50)
-    print(f"  Camera: {args.camera}")
+    print(f"  Camera: {args.camera}  (source id: {args.source_id})")
+    print(f"  Detector backend: {args.detector_backend}")
     print(f"  Analysis interval: {args.interval}s")
     print(f"  Observation window: {args.observation_window}s")
+    print(f"  Failover arbiter: {args.active_url or '(disabled, always active)'}")
     print(f"  Output: {args.output}")
     print(f"  Latest snapshot: {args.latest_output}")
     print("  Press 'q' to quit | 's' to save screenshot")
@@ -376,7 +431,7 @@ def main():
     smoother = EmotionSmoother(args.observation_window)
     analyzer_thread = threading.Thread(
         target=emotion_worker,
-        args=(args.interval, snapshot_writer, smoother),
+        args=(args.interval, snapshot_writer, smoother, args.detector_backend),
     )
     analyzer_thread.daemon = True # 设置为守护线程，主线程死它就死
     analyzer_thread.start()
@@ -384,9 +439,46 @@ def main():
     out_data = []
 
     prev_time = time.time()
+    standby_announced = False
 
     try:
         while True:
+            # Failover standby gate: exactly one camera runs at any time.
+            # PC is the preferred source, so it fails open if the arbiter is
+            # unreachable (standalone behaviour unchanged).
+            if not _is_self_active(args.active_url, args.source_id, default_when_unknown=True):
+                if camera_open:
+                    camera.close()
+                    camera_open = False
+                    with frame_lock:
+                        shared_frame = None
+                    smoother.clear()
+                if not standby_announced:
+                    print("[Vision] standby: the other camera is active; sleeping")
+                    standby_announced = True
+                key = cv2.waitKey(100) & 0xFF
+                if key == ord('q'):
+                    print("\n[INFO] Quitting...")
+                    is_running = False
+                    break
+                time.sleep(ACTIVE_POLL_SECONDS)
+                continue
+
+            if not camera_open:
+                if not camera.open():
+                    snapshot_writer.write(
+                        detector_status="camera_error",
+                        face_detected=False,
+                        error_message=f"Cannot open camera {args.camera}",
+                    )
+                    print(f"[WARN] Cannot open camera {args.camera}; retrying")
+                    time.sleep(2)
+                    continue
+                camera_open = True
+                standby_announced = False
+                smoother.clear()
+                print("[Vision] active: this camera is now the trusted source")
+
             ret, frame = camera.read()
             if not ret:
                 snapshot_writer.write(

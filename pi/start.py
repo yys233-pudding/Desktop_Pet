@@ -1,12 +1,15 @@
 """
 pi/start.py
 ===========
-Pi one-click startup script — hardware server + sensor push + voice interaction.
+Pi one-click startup script — hardware server + sensor push + voice interaction
++ lightweight vision worker.
 
 Startup contents:
-    1. pi/server.py        - Hardware execution server (TTS, motors, expressions)
-    2. pi/comm/pi_post.py  - Sensor data push to PC
-    3. pi/voice_loop.py    - Mic recording → PC recognition → PC LLM → Pi playback
+    1. pi/server.py                  - Hardware execution server (TTS, motors, expressions)
+    2. pi/comm/pi_post.py            - Sensor data push to PC
+    3. pi/voice_loop.py              - Mic recording → PC recognition → PC LLM → Pi playback
+    4. pi/vision/face_detector.py    - Standby-gated lightweight DeepFace (failover camera)
+    5. pc/vision/vision_adapter.py   - Uploads the Pi snapshot to PC /vision/upload every 2s
 
 Usage:
     cd ~/Desktop_Pet
@@ -92,21 +95,50 @@ def main():
     processes.append(p_post)
 
     # 3. Voice interaction loop
-    print("[3/3] Starting voice interaction (voice_loop.py)...")
+    print("[3/5] Starting voice interaction (voice_loop.py)...")
     p_voice = subprocess.Popen(
         [sys.executable, "voice_loop.py"],
         env=env, cwd=PROJECT_ROOT,
     )
     processes.append(p_voice)
 
-    print("\n[Pi Start] Three processes started, press Ctrl+C to stop")
+    # 4. Lightweight vision worker (standby-gated failover camera).
+    # nice -n 10 lowers its CPU priority so DeepFace inference can never
+    # starve audio playback (TTS / microphone) on the Pi.
+    print("[4/5] Starting lightweight vision worker (vision/face_detector.py, nice -n 10)...")
+    detector_cmd = [sys.executable, "vision/face_detector.py"]
+    if os.name == "posix":
+        detector_cmd = ["nice", "-n", "10"] + detector_cmd
+    p_detector = subprocess.Popen(detector_cmd, env=env, cwd=PROJECT_ROOT)
+    processes.append(p_detector)
+
+    # 5. Pi vision snapshot upload → PC /vision/upload every 2 seconds.
+    # The adapter is the PC repo's generic uploader, pointed at the Pi-local
+    # snapshot file and the PC server address.
+    print("[5/5] Starting vision upload (pc/vision/vision_adapter.py)...")
+    adapter_script = os.path.join(REPOSITORY_ROOT, "pc", "vision", "vision_adapter.py")
+    p_adapter = subprocess.Popen(
+        [
+            sys.executable, adapter_script,
+            "--input", os.path.join(PROJECT_ROOT, "vision", "latest_emotion.json"),
+            "--server", PC_BASE_URL,
+            "--interval", os.getenv("PI_VISION_UPLOAD_INTERVAL_SECONDS", "2"),
+        ],
+        env=env, cwd=PROJECT_ROOT,
+    )
+    processes.append(p_adapter)
+
+    print("\n[Pi Start] Five processes started, press Ctrl+C to stop")
     print("-" * 50)
 
     while True:
         for i, p in enumerate(processes):
             ret = p.poll()
             if ret is not None:
-                name = ["server.py", "pi_post.py", "voice_loop.py"][i]
+                name = [
+                    "server.py", "pi_post.py", "voice_loop.py",
+                    "face_detector.py", "vision_adapter.py",
+                ][i]
                 print(f"\n[Pi Start] {name} exited (code={ret})")
                 cleanup()
         time.sleep(1)

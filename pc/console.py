@@ -183,6 +183,13 @@ async def app_state():
     llm_ok = None if metrics["calls"] == 0 else (metrics["last_error"] is None)
     settings = console_state.get_settings()
 
+    # Dual-camera failover arbiter status (defensive: older builds lack it)
+    failover = None
+    try:
+        failover = srv._failover.status(now, srv._failover_cfg())
+    except Exception:  # noqa: BLE001
+        failover = None
+
     return {
         "ts": now,
         "pi_online": pi_age is not None and pi_age < _PI_ONLINE_S,
@@ -195,6 +202,7 @@ async def app_state():
             "last_error": metrics["last_error"],
         },
         "fusion": fusion,
+        "failover": failover,
         "gates": {
             "move": bool(settings["move_enabled"]),
             "camera": bool(settings["camera_enabled"]),
@@ -439,8 +447,8 @@ async def post_app_simulate(request: Request):
     srv._last_signature = None
     if hasattr(srv, "_last_decision_at"):
         srv._last_decision_at = None
-    if hasattr(srv, "_vision_state"):
-        srv._vision_state = None
+    if hasattr(srv, "_vision_states"):
+        srv._vision_states.clear()
 
     # `source` arrived with the state-machine work; stay callable either way.
     if "source" in inspect.signature(srv._handle_fusion).parameters:

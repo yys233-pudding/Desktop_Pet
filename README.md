@@ -27,7 +27,7 @@ Pip is the integration project of the CPS course at TUM. It crosses four sub-tea
 |----------------|-------------------------------------------------|----------------------------------------|
 | Backend team   | FastAPI servers, PC↔Pi↔ESP32 transport, auth, data fusion, `comm/*` shared utilities | `pc/server.py`, `pi/server.py`, `comm/auth.py`, `comm/vision_state.py` |
 | LLM team       | Decision logic, prompts, MCP tools, web console, voice I/O (STT/TTS) | `pc/agent.py`, `pc/tools.py`, `pc/console*`, `voice/` |
-| Vision team    | Camera, face & emotion, snapshot contract       | `pc/vision/`                            |
+| Vision team    | Camera, face & emotion, snapshot contract, dual-camera failover | `pc/vision/`, `pi/vision/`, `pc/camera_failover.py` |
 | Motion team    | Motors, firmware, hardware safety              | `firmware/`, `pi/server.py` motion stub |
 
 This README is the single entry point for evaluators and future maintainers.
@@ -56,6 +56,7 @@ flowchart LR
 
     subgraph PI["🍓 Raspberry Pi Tier (gateway: senses + actuators)"]
         MicPi["USB mic<br/>(VAD)"]
+        PiCam["USB camera<br/>(lightweight DeepFace,<br/>standby-gated)"]
         FaceScreen["Frame buffer<br/>(emoji)"]
         I2S["MAX98357A<br/>I²S amp + speaker"]
         PiServer["FastAPI :8000<br/>/move · /stop · /speak<br/>/set_expression · /warn · /comfort<br/>(forwards /move · /stop to ESP32)"]
@@ -65,7 +66,10 @@ flowchart LR
         ESP32["ESP32 + Wi-Fi HTTP server :80<br/>TB6612FNG<br/>2× TT motors<br/>(firmware complete)"]
     end
 
-    Cam -- "POST /vision/upload" --> Brain
+    Cam -- "POST /vision/upload (1 s)" --> Brain
+    PiCam -- "POST /vision/upload (2 s)" --> Brain
+    PiCam -. "poll GET /vision/active (2 s)<br/>standby until arbiter switches" .-> Brain
+    Cam -. "poll GET /vision/active" .-> Brain
     Screen -- "POST /pc/upload" --> Brain
     Console -- "GET/POST /app/*" --> Brain
 
@@ -135,6 +139,7 @@ buys us four concrete advantages that a monolithic design would not:
 | Direction           | Transport                  | Auth header              | Payload                                  |
 |---------------------|----------------------------|--------------------------|-----------------------------------------|
 | Camera → PC         | HTTP `POST /vision/upload` | `X-Pet-Secret`           | Vision snapshot (schema v1, see §6)     |
+| Cam workers → PC    | HTTP `GET /vision/active`  | — (open GET, 2 s poll)   | Failover arbiter: which camera may run  |
 | PC monitor → PC     | HTTP `POST /pc/upload`     | `X-Pet-Secret`           | Foreground app, continuous time         |
 | Pi legacy → PC      | HTTP `POST /pi/upload`     | `X-Pet-Secret`           | Edge / obstacle / legacy emotion        |
 | Pi mic → PC         | HTTP `POST /transcribe`    | `X-Pet-Secret`           | Base64 WAV                              |
@@ -155,7 +160,7 @@ shared secret (default `desktop-pet-dev-secret-2026`, rotatable via `PET_SECRET`
 | PC    | Any developer laptop / desktop          | LLM brain, DeepFace, Whisper STT    | Python 3.11+, ~140 MB Whisper base model |
 | Pi    | Raspberry Pi 5 8GB / 16GB                    | Body host (audio, screen, GPIO)     | Raspberry Pi OS Lite, I²S enabled          |
 | Pi    | MAX98357A I²S amplifier + speaker       | Voice output                        | `dtoverlay=max98357a,no-sdmode`           |
-| Pi    | USB webcam **or** Pi Camera            | Vision source                       | DeepFace runs on PC; Pi camera is future  |
+| Pi    | USB webcam **or** Pi Camera            | Failover search camera (vision)       | Lightweight DeepFace on the Pi, standby-gated by the arbiter (§6.4) |
 | Pi    | EMEET C950 (or any USB mic)             | Voice input                        | VAD via energy threshold                  |
 | ESP32 | ESP32-DevKitC                           | Motor controller (firmware complete) | Arduino framework, PlatformIO, runs its own HTTP server on port 80 |
 | Motor | 2× TT 3-6 V gear motors (≈150 mA idle) | Differential drive                 | Wheels on opposite sides                  |
@@ -199,6 +204,10 @@ one terminal so a developer can watch the whole pipeline at once.
 │                                           ▼                                  │
 │  pi/comm/pi_post.py                   ── POST /pi/upload (legacy sensors)   │
 │  pi/voice_loop.py                     ── mic → PC /transcribe → /voice      │
+│  pi/vision/face_detector.py           ── lightweight DeepFace (2 s/frame), │
+│                                          standby-gated, `nice -n 10`        │
+│  pc/vision/vision_adapter.py          ── Pi snapshot → POST /vision/upload  │
+│                                          (every 2 s, to PC_BASE_URL)        │
 │                                                                              │
 └──────────────────────────────────────────────────────────────────────────────-┘
                                        │  HTTP (X-Pet-Secret, LAN)
@@ -248,6 +257,8 @@ mechanism today; production hardening would add TLS and per-device tokens.
        │             voice/tts.py (speak)                   │
        │                                                     │
        ├──────────► pc/console_state.py (settings, gates)    │
+       │                                                     │
+       ├──────────► pc/camera_failover.py (camera arbiter)   │
        │                                                     │
        ├──────────► pc/vision/*  ◄──── comm/vision_state.py ─┘
        │
@@ -310,7 +321,8 @@ deterministic regardless of phrasing:
 | 5 | `emotion == "fear"` / `"angry"`                  | `play_voice("comfort_stress")`|
 | 6 | `continuous_time > T_GENTLE` (30 min default)    | `play_voice("sit_30")`        |
 | 7 | `emotion == "happy"`                             | `play_voice("happy_hi")`      |
-| 8 | otherwise                                        | `noop()`                      |
+| 8 | `user_absent_s ≥ engagement_threshold_s`         | `play_voice("welcome")` — proactive check-in after a long absence |
+| 9 | otherwise                                        | `noop()`                      |
 
 `safety first` is the cardinal rule: `emergency_stop` overrides every other signal,
 including Do-Not-Disturb.
@@ -430,31 +442,32 @@ greyed-out.
 
 The Vision team owns the path from "frame in the camera" to "snapshot in the LLM".
 Pip uses **device-independent** snapshots so the PC brain does not care whether the
-camera is on the PC, the Pi, or (future) a remote camera.
+camera is on the PC or the Pi. Two physical cameras are managed by a deterministic
+failover arbiter — exactly one of them is trusted (and running) at any time.
 
 ### 6.1 Pipeline
 
 ```
-   Webcam frame
-        │
-        ▼
- emotion_detector.py
-   (DeepFace enforce_detection + face region check)
-        │
-        ▼  atomic file write (atomic_write_json)
- latest_emotion.json    ◄─── single live snapshot, schema v1
-        │
-        │  poll every 1 s
-        ▼
- vision_adapter.py
-   (validate via comm/vision_state.normalize_vision_snapshot)
-        │
-        │  HTTP POST /vision/upload  (X-Pet-Secret)
-        ▼
- pc/server.py _build_fusion_state()
-        │
-        ▼  (camera gate ⇒ neutral fallback if disabled)
- LangGraph agent input
+   Webcam frame (PC)                    USB camera frame (Pi, standby-gated)
+        │                                    │
+        ▼                                    ▼
+ emotion_detector.py               pi/vision/face_detector.py
+   (DeepFace, retinaface)            (same logic, light backend `opencv`,
+        │                             2 s/frame, headless, nice -n 10)
+        ▼  atomic file write             ▼  atomic file write
+ latest_emotion.json               latest_emotion.json (source="pi_camera")
+        │  poll every 1 s                │  poll every 2 s
+        ▼                                ▼
+ vision_adapter.py (PC)            vision_adapter.py (Pi, → PC_BASE_URL)
+        │                                │
+        └──►  HTTP POST /vision/upload (X-Pet-Secret)  ◄──┘
+                        │
+                        ▼
+        pc/server.py — per-source slots + failover arbiter
+        (only the ACTIVE source feeds the fusion; no cross-overwrite)
+                        │
+                        ▼  (camera gate ⇒ neutral fallback if disabled)
+        LangGraph agent input
 ```
 
 ### 6.2 Vision snapshot contract (schema v1)
@@ -496,12 +509,49 @@ disabled" — both are treated as "no fresh evidence".
 no-face / error result is published immediately, so the LLM sees state changes
 without delay.
 
-### 6.4 Vision movement
+### 6.4 Dual-camera failover (autonomous, no LLM)
 
-There is **no camera-mount movement** today. Vision is delivered as a static webcam
-stream into the PC. The `pi/vision/camera_source.py` module reserves a
-`PiCameraSource` extension point but does not stream anything yet — that is the
-natural follow-up for the next project batch.
+Pip has two cameras: the **PC camera** (preferred, retinaface backend) and a
+**USB camera on the Pi** (search fallback, lightweight `opencv` backend, 2 s/frame).
+A deterministic finite-state machine — the **arbiter** in
+[pc/camera_failover.py](pc/camera_failover.py) — decides which one is trusted.
+The LLM is never involved in switching; this is a discrete supervisory layer below
+the cognitive LLM layer, and it doubles as hysteresis against camera flicker.
+
+```mermaid
+stateDiagram-v2
+    [*] --> PC_CAM
+    PC_CAM --> PC_CAM : PC sees a face / t := 0
+    PC_CAM --> PI_CAM : t ≥ pc_no_face_seconds (5 s) / t := 0
+    PI_CAM --> PI_CAM : Pi sees a face AND t < 30 s
+    PI_CAM --> PC_CAM : t ≥ pi_max_dwell_seconds (30 s) / t := 0
+    PI_CAM --> PC_CAM : Pi sees nobody AND t ≥ pi_give_up_seconds (5 s) / t := 0
+```
+
+- `t` is the FSM's internal timer: in `PC_CAM` it counts seconds since the PC
+  camera last saw a face; in `PI_CAM` it counts dwell time (a face on the Pi does
+  **not** reset it — the PC camera is always re-tried after the dwell expires).
+- A second, independent timer **`t_absent`** counts seconds since *either* camera
+  saw a face and is only reset by a real detection — never by a switch. It feeds
+  the console's **activity** setting: once `t_absent` crosses the engagement
+  threshold (off / 30 / 15 / 5 min), the fused state's decision signature changes
+  and the LLM may proactively greet the user (`presence.user_absent_s` in the
+  agent prompt).
+- **Exactly one camera runs at a time.** Both workers poll
+  `GET /vision/active` (unauthenticated GET, ~2 s cadence) and sleep with the
+  camera closed while their source is not active. The PC worker fails *open*
+  (keeps running if the server is unreachable — it is the preferred source); the
+  Pi worker fails *closed* (stays off). The poll doubles as the arbiter's tick,
+  so a crashed active camera still hits its give-up edge.
+- Snapshots are stored **per source** on the server — the two cameras can never
+  overwrite each other; only the active source's slot feeds `_build_fusion_state()`
+  and the emotion history.
+- The Pi worker runs under `nice -n 10` so DeepFace inference can never starve
+  audio playback, and stays completely idle (camera closed, one tiny HTTP poll
+  per 2 s) while the PC camera is active.
+
+All thresholds are hot-reloadable from the console **Settings** tab
+("Eyes on you" card) — no restart needed.
 
 ---
 
@@ -519,7 +569,7 @@ modern browser.
 | Decisions  | Timeline of the last 50 decisions, greyed-out = gated (A2)               |
 | Chat       | Web text chat that shares memory with voice chat (B6 / A3)               |
 | Control    | Emergency stop (B2), directional remote + speed slider (B3), expression buttons (B4), say-for-it (B5) |
-| Settings   | Three privacy gates (B1), sit thresholds + cooldown (C1), DND (C2), persona + pet name (C3), TTS voice/rate (B8) |
+| Settings   | Three privacy gates (B1), sit thresholds + cooldown (C1), DND (C2), persona + pet name (C3), TTS voice/rate (B8), dual-camera failover thresholds + activity level |
 | Data       | Screen usage chart (D1), emotion curve (A5), reminder response-rate (D2), LLM metrics (F1), LLM report (D3), CSV export (D4) |
 | Demo       | Simulated state injection (E1), state-machine visualisation (E2), one-click demo script (E3) |
 | System     | Health probe (A6), log viewer (A7)                                       |
@@ -617,9 +667,16 @@ Then open `http://localhost:8001/app` in a browser.
 ### 9.4 Run on the Raspberry Pi
 
 ```bash
-pip install -r pi/requirements.txt
-python pi/start.py
+pip install -r pi/requirements.txt   # includes deepface + opencv-python-headless
+python pi/start.py                   # five child processes (incl. failover vision worker)
 ```
+
+`pi/requirements.txt` now pulls in **DeepFace + TensorFlow** for the failover search
+camera. On 64-bit Raspberry Pi OS, if pip cannot find a matching TensorFlow wheel,
+install `tensorflow-aarch64` (or the piwheels build for your OS) first, then re-run
+the requirements install. The Pi vision worker stays fully idle until the PC
+arbiter switches to `pi_camera`, so this heavyweight stack costs nothing while
+the PC camera is the active source.
 
 Once the Pi server is up, set `ESP32_BASE_URL=http://<esp32-ip>:80` in the Pi's
 environment so its `/move` and `/stop` endpoints forward motor commands to the ESP32
@@ -675,6 +732,7 @@ Desktop_Pet/
 │   ├── tools.py                    13 MCP tools (@tool decorated)
 │   ├── console.py                  Web console API router (/app/*)
 │   ├── console_state.py            Settings, gates, DND, ring buffer, metrics
+│   ├── camera_failover.py          Dual-camera arbiter FSM (no LLM involved)
 │   ├── comm/pc_client.py           Screen-usage monitor → /pc/upload
 │   ├── vision/                     Camera, DeepFace, snapshot adapter
 │   └── static/console.html         Single-file dashboard
@@ -692,9 +750,10 @@ Desktop_Pet/
 │
 ├── pi/                             Raspberry Pi tier
 │   ├── server.py                   FastAPI :8000 hardware executor
-│   ├── start.py                    Pi one-click launcher
+│   ├── start.py                    Pi one-click launcher (5 child processes)
 │   ├── voice_loop.py               Pi mic → PC /transcribe → /voice
 │   ├── expression_display.py       Pillow → RGB565 → /dev/fb0
+│   ├── vision/face_detector.py     Standby-gated lightweight DeepFace worker
 │   └── comm/pi_post.py             Legacy sensor uploader
 │
 ├── firmware/                       ESP32 drop-in motor node

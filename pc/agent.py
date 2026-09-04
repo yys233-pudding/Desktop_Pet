@@ -83,6 +83,7 @@ STATE FORMAT (you will receive JSON like this):
     "device": "raspberry_pi_01",
     "timestamp": 1778571200.0,
     "emotion": {"emotion": "sad", "confidence": 0.91, "face_detected": true},
+    "presence": {"user_absent_s": 950, "engagement_threshold_s": 900, "active_camera": "pc_camera"},
     "robot":   {"edge_danger": false, "obstacle_detected": false, "safe_distance_cm": 24.5},
     "usage":   {"current_app": "YouTube", "continuous_time": 5700.0, "today_total": 14400.0},
     "voice":   {"user_speaking": false, "last_command": "move forward"}
@@ -90,6 +91,13 @@ STATE FORMAT (you will receive JSON like this):
 
 Key fields:
 - emotion.emotion: happy | sad | angry | neutral | fear | disgust | surprise  (DeepFace native classes)
+- presence.user_absent_s: seconds since EITHER camera last saw the user's face.
+  The pet has two cameras (PC camera preferred; the Pi camera is a temporary
+  search camera — presence.active_camera says which one is trusted now).
+  When user_absent_s reaches presence.engagement_threshold_s, the user has
+  been away for a long while: you MAY proactively greet / check in (e.g.
+  play_voice("welcome") or a short robot_speak). If engagement_threshold_s
+  is null, never act on absence.
 - robot.edge_danger: true = EMERGENCY, stop immediately
 - usage.continuous_time: seconds of continuous screen use ({{T_GENTLE_S}}={{T_GENTLE_MIN}}min, {{T_FIRM_S}}={{T_FIRM_MIN}}min, {{T_URGENT_S}}={{T_URGENT_MIN}}min)
 
@@ -120,7 +128,9 @@ A) IF INPUT IS A SYSTEM STATE — decide by priority (highest first):
 6. emotion.emotion == "angry"        -> play_voice("comfort_stress")
 7. usage.continuous_time > {{T_GENTLE_S}}      -> play_voice("sit_30")
 8. emotion.emotion == "happy"        -> play_voice("happy_hi")
-9. nothing needed (neutral / disgust / surprise usually) -> noop()
+9. presence.user_absent_s >= presence.engagement_threshold_s (and threshold is not null)
+                                     -> play_voice("welcome")   (proactive check-in after a long absence)
+10. nothing needed (neutral / disgust / surprise usually) -> noop()
 
 B) IF INPUT IS A VOICE COMMAND — map it to the tool (commands may be Chinese or English):
 - 向前走 / 前进 / go forward(s)       -> move_forward(duration=2, speed=0.8)

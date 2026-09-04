@@ -7,4 +7,12 @@ python-dotenv
 sounddevice
 numpy
 Pillow>=10.0.0
+
+# Pi vision worker (failover search camera). DeepFace pulls in TensorFlow;
+# on 64-bit Raspberry Pi OS install the aarch64 wheel first if pip struggles:
+#   pip install tensorflow-aarch64   (or the piwheels build for your OS)
+# opencv-python-headless avoids the GUI/X11 dependencies the Pi doesn't have.
+deepface
+tf-keras
+opencv-python-headless
 pyserial>=3.5
