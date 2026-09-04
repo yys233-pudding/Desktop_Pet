@@ -35,7 +35,7 @@ import threading
 import time
 import numpy as np
 
-from voice.dialogue import wake_name
+from voice.dialogue import get_wake_prefix
 
 logger = logging.getLogger(__name__)
 
@@ -50,7 +50,7 @@ STT_LANGUAGE = os.getenv("STT_LANGUAGE", "en").strip().lower() or "en"
 # default from the current WAKE_PREFIX on every call.
 _STT_INITIAL_PROMPT_OVERRIDE = os.getenv("STT_INITIAL_PROMPT", "").strip()
 _DEFAULT_PROMPT_TEMPLATE = "English speech. The desktop pet's name is {name}."
-_DEFAULT_PROMPT_AT_LOAD = _DEFAULT_PROMPT_TEMPLATE.format(name=WAKE_PREFIX)
+_DEFAULT_PROMPT_AT_LOAD = _DEFAULT_PROMPT_TEMPLATE.format(name=get_wake_prefix())
 STT_INITIAL_PROMPT = _STT_INITIAL_PROMPT_OVERRIDE or _DEFAULT_PROMPT_AT_LOAD
 
 
@@ -68,7 +68,7 @@ def _effective_initial_prompt() -> str:
         return _STT_INITIAL_PROMPT_OVERRIDE
     if STT_INITIAL_PROMPT and STT_INITIAL_PROMPT != _DEFAULT_PROMPT_AT_LOAD:
         return STT_INITIAL_PROMPT
-    return _DEFAULT_PROMPT_TEMPLATE.format(name=WAKE_PREFIX)
+    return _DEFAULT_PROMPT_TEMPLATE.format(name=get_wake_prefix())
 
 # ── VAD Configuration (fine-tunable via environment variables) ──────────────
 # Volume threshold: above this value is considered "speaking" (RMS energy value, float32 range 0~1)
