@@ -586,7 +586,9 @@ void processProtocolCommand(const String &command) {
 
   if (strcmp(action, "STATUS") == 0) {
     char extra[2] = {0};
-    if (sscanf(command.c_str(), "%*2s %*lu %*7s %1s", extra) != 0) {
+    // With no trailing token sscanf() may return EOF (-1), which is valid
+    // here. Reject only when the final %s conversion actually matched.
+    if (sscanf(command.c_str(), "%*2s %*lu %*7s %1s", extra) > 0) {
       sendProtocolError(requestId, command, "INVALID_ARGUMENT");
       return;
     }
