@@ -27,6 +27,7 @@ How to start (from project root):
 
 import json
 import logging
+import re
 import sys
 import os
 import threading
@@ -48,8 +49,18 @@ from comm.vision_state import normalize_vision_snapshot
 from pc import console_state
 from pc.camera_failover import CameraFailover
 from pc.console import router as console_router
+from voice.dialogue import normalize_language, text_language
 
 load_dotenv()
+
+_STOP_COMMAND_RE = re.compile(
+    r"紧急停止|停下|停止|\b(?:emergency\s+stop|stop|halt)\b",
+    flags=re.IGNORECASE,
+)
+_NEGATED_STOP_RE = re.compile(
+    r"不要停|别停|\b(?:don't|do\s+not|never)\s+(?:stop|halt)\b",
+    flags=re.IGNORECASE,
+)
 
 
 def run_agent(state_str: str) -> dict:
@@ -64,10 +75,11 @@ def preview_agent_decision(state_str: str) -> dict:
     return _preview_agent_decision(state_str)
 
 
-def run_chat(text: str, history: list[dict], sensor_state: dict | None = None):
+def run_chat(text: str, history: list[dict], sensor_state: dict | None = None,
+             language: str | None = None):
     """Load the chat agent only when the voice endpoint is actually used."""
     from pc.agent import run_chat as _run_chat
-    return _run_chat(text, history, sensor_state)
+    return _run_chat(text, history, sensor_state, language)
 
 # ── Logging ─────────────────────────────────────────────────────────────────
 logging.basicConfig(
@@ -435,9 +447,16 @@ def _decision_signature(fusion: dict) -> tuple:
 
 
 # ── Sensor-path voice playback ─────────────────────────────────────────────
-_PI_BASE = os.getenv("PI_BASE_URL", "http://10.21.31.23:8000")
+_PI_BASE = os.getenv("PI_BASE_URL", "").strip().rstrip("/")
 _VOICE_TOOLS = {"play_voice", "robot_speak"}
 _VALID_TONES = {"normal", "friendly", "warning"}
+
+
+def _tts_prefs() -> dict:
+    """Console-selected TTS voice/rate (B8) — only the non-empty fields, so an
+    older Pi that ignores unknown keys keeps working."""
+    tts = console_state.get_settings().get("tts", {}) or {}
+    return {key: tts[key] for key in ("voice", "rate") if tts.get(key)}
 
 
 def _play_action_on_pi(action: dict) -> None:
@@ -445,6 +464,9 @@ def _play_action_on_pi(action: dict) -> None:
     spoken. Sensor path only — the voice-chat path plays replies in
     pi/voice_loop.py, which has its own echo guard."""
     if not console_state.is_voice_enabled():
+        return
+    if not _PI_BASE:
+        logger.error("[Server] PI_BASE_URL is not configured; cannot play reminder")
         return
     tool = action.get("tool")
     text = (action.get("result") or "").strip()
@@ -457,14 +479,15 @@ def _play_action_on_pi(action: dict) -> None:
         tone = action.get("args", {}).get("tone", "friendly")
         if tone not in _VALID_TONES:
             tone = "friendly"
-    payload = {"text": text[:500], "tone": tone}
-    # B8 voice / rate preferences — only sent when set, so an older Pi that
-    # ignores unknown keys keeps working
-    tts = console_state.get_settings().get("tts", {})
-    if tts.get("voice"):
-        payload["voice"] = tts["voice"]
-    if tts.get("rate"):
-        payload["rate"] = tts["rate"]
+    # The Pi picks a voice that can pronounce the reminder; it would infer the
+    # same language from the text, but saying so keeps the two sides in step.
+    payload = {"text": text[:500], "tone": tone, "language": text_language(text)}
+    payload.update(_tts_prefs())
+    if tool == "play_voice":
+        # Lets the Pi play its pre-rendered clip for this key when the text matches
+        key = (action.get("args") or {}).get("message")
+        if isinstance(key, str) and key:
+            payload["voice_key"] = key
     try:
         requests.post(
             f"{_PI_BASE}/speak",
@@ -514,6 +537,16 @@ async def _handle_fusion(source: str = "sensor") -> JSONResponse:
         fusion["emotion"]["stale"],
         fusion["usage"]["stale"],
     )
+
+    # A choreography owns motion until completion. Its worker checks edge
+    # danger continuously and sends emergency stop without another LLM call.
+    from pc.sequence import is_sequence_active
+    if is_sequence_active():
+        return JSONResponse(content={
+            "code": 200,
+            "msg": "sequence active, sensor decision skipped",
+            "fusion_state": fusion,
+        })
 
     # Do Not Disturb (C2): the sensor path stays silent, but the emergency
     # path is never blocked. Dedup/interval state is deliberately untouched so
@@ -760,7 +793,10 @@ async def voice_command(request: Request):
     Receive voice-recognized text and pass it to the Chat Agent with memory.
     Supports multi-turn conversation; the Agent can remember previous chat content and user state.
 
-    Body: {"text": "hello"}
+    Body: {"text": "hello", "language": "en" | "zh" (optional, from /transcribe)}
+    Returns the spoken reply plus "language" (the language of that reply, so the
+    Pi picks a voice that can pronounce it) and "voice_key" for a play_voice
+    action (the Pi may own a pre-rendered clip for it).
     """
     if not console_state.is_voice_enabled():
         return JSONResponse(status_code=403,
@@ -769,13 +805,58 @@ async def voice_command(request: Request):
     try:
         body = await request.json()
         text = body.get("text", "").strip()[:500]  # Truncate to prevent injection
+        # What the recogniser heard; anything we don't speak is dropped.
+        language = normalize_language(body.get("language"))
     except Exception as e:
         return JSONResponse(status_code=400, content={"code": 400, "msg": "Invalid JSON"})
 
     if not text:
         return JSONResponse(status_code=400, content={"code": 400, "msg": "text must not be empty"})
 
-    logger.info("[Server] Received voice input: %s", text)
+    from pc import sequence as sequence_mod
+    if sequence_mod.is_sequence_active():
+        # Voice remains a safety channel during choreography. Ordinary chat is
+        # locked, but a clear stop command bypasses the LLM and stops now.
+        if _STOP_COMMAND_RE.search(text) and not _NEGATED_STOP_RE.search(text):
+            sequence_mod.abort_sequence("voice_stop", stop_robot=False)
+            from pc.tools import emergency_stop
+            result = await asyncio.to_thread(emergency_stop.invoke, {})
+            failed = str(result).startswith("FAILED:")
+            reply = (
+                "停止失败，请立即手动断开电机电源。"
+                if failed and language == "zh"
+                else "Stop failed. Disconnect motor power immediately."
+                if failed
+                else "已停止。"
+                if language == "zh"
+                else "Stopped."
+            )
+            action = {
+                "tool": "emergency_stop",
+                "args": {},
+                "result": str(result),
+                "speak_text": reply,
+                "dialogue_ended": True,
+                "path": ["sequence", "voice_stop"],
+            }
+            console_state.record_decision(
+                "chat", None, action, 0.0, note=f'User said: "{text[:60]}"'
+            )
+            return JSONResponse(content={
+                "code": 200,
+                "msg": "Sequence stopped",
+                "speak_text": reply,
+                "dialogue_ended": True,
+                "language": text_language(reply),
+                "tts": _tts_prefs(),
+                "action": action,
+            })
+        return JSONResponse(
+            status_code=423,
+            content={"code": 423, "msg": "busy executing sequence"},
+        )
+
+    logger.info("[Server] Received voice input (%s): %s", language or "unknown", text)
 
     try:
         with _chat_lock:
@@ -786,8 +867,12 @@ async def voice_command(request: Request):
         # reminder and a chat reply can't be decided (and spoken) in parallel
         async with _agent_lock:
             chat_started = time.monotonic()
+            # The language is only forwarded once the recogniser named one, so
+            # a caller that never sends it (the console's text chat) reaches
+            # the agent exactly as before.
             action, updated_history = await asyncio.to_thread(
-                run_chat, text, current_history, current_state
+                run_chat, text, current_history, current_state,
+                **({"language": language} if language else {})
             )
             chat_latency_ms = (time.monotonic() - chat_started) * 1000
 
@@ -819,7 +904,11 @@ async def voice_command(request: Request):
     llm_reply = action.get("speak_text", "")
     voice_tools = {"play_voice", "robot_speak"}
 
-    if tool in voice_tools:
+    if tool == "execute_sequence" and (action.get("args") or {}).get("pre_speak"):
+        # The background worker owns pre/post speech; avoid saying the LLM's
+        # acknowledgement over the same speaker at the same time.
+        speak_text = ""
+    elif tool in voice_tools:
         speak_text = tool_result
     else:
         speak_text = llm_reply
@@ -827,13 +916,25 @@ async def voice_command(request: Request):
     logger.info("[Server] speak_text='%s' (tool=%s, tool_result='%s', llm_reply='%s')",
                 speak_text, tool, tool_result[:50], llm_reply[:50])
 
-    return JSONResponse(content={
+    payload = {
         "code": 200,
         "msg": "Chat complete",
         "speak_text": speak_text,
         "dialogue_ended": bool(action.get("dialogue_ended", True)),
+        # Read off the reply itself: the model is asked to answer in the user's
+        # language but is never trusted to have done so.
+        "language": text_language(speak_text),
+        # Console voice/rate so the Pi dialogue loop speaks with the same voice
+        # as sensor reminders; empty when nothing is selected.
+        "tts": _tts_prefs(),
         "action": action,
-    })
+    }
+    if tool == "play_voice":
+        # Lets the Pi play its pre-rendered clip for this key when the text matches
+        key = (action.get("args") or {}).get("message")
+        if isinstance(key, str) and key:
+            payload["voice_key"] = key
+    return JSONResponse(content=payload)
 
 
 # ── Endpoint 5: Speech Recognition (receive audio, return text) ─────────────
@@ -843,7 +944,9 @@ async def transcribe_audio(request: Request):
     Receive audio recorded by Pi (base64 WAV), recognize with Whisper, return text.
 
     Body: {"audio": "<base64-encoded WAV data>", "sample_rate": 16000}
-    Returns: {"text": "recognized text"}
+    Returns: {"text": "recognized text", "language": "en", "confidence": {...},
+              "rejected": null | "no_speech" | "low_confidence"}
+    ``text`` is empty when the clip was rejected, so noise never reaches the LLM.
     """
     if not console_state.is_voice_enabled():
         return JSONResponse(status_code=403,
@@ -870,21 +973,20 @@ async def transcribe_audio(request: Request):
             tmp_path = f.name
             f.write(audio_bytes)
 
-        # Whisper recognition
-        from voice.stt import STT_INITIAL_PROMPT, STT_LANGUAGE, _load_model
-        model = _load_model()
-        options = {
-            "language": STT_LANGUAGE,
-            "fp16": False,
-            "condition_on_previous_text": False,
-        }
-        if STT_INITIAL_PROMPT:
-            options["initial_prompt"] = STT_INITIAL_PROMPT
-        result = model.transcribe(tmp_path, **options)
-        text = result["text"].strip()
+        # Whisper recognition; language policy, decoding options and confidence
+        # gating all live in voice/stt.py
+        from voice import stt
+        result = stt.transcribe_file(stt._load_model(), tmp_path)
 
-        logger.info("[Server] STT recognized: %s", text)
-        return JSONResponse(content={"code": 200, "text": text})
+        logger.info("[Server] STT recognized (%s, rejected=%s): %s",
+                    result["language"], result["rejected"] or "no", result["raw_text"])
+        return JSONResponse(content={
+            "code": 200,
+            "text": result["text"],
+            "language": result["language"],
+            "confidence": result["confidence"],
+            "rejected": result["rejected"],
+        })
 
     except Exception as e:
         logger.error("[Server] STT failed: %s", e, exc_info=True)

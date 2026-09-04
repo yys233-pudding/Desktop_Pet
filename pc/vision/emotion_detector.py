@@ -33,11 +33,11 @@ from comm.vision_state import VisionSnapshotWriter
 from pc.vision.camera_source import PCCameraSource
 
 
-# ========== 字体路径 ==========
-# Windows 字体：微软雅黑 / 宋体
+# ========== Font paths ==========
+# Windows fonts: Microsoft YaHei / SimSun
 FONT_PATH_WIN1 = 'C:/Windows/Fonts/msyh.ttc'
 FONT_PATH_WIN2 = 'C:/Windows/Fonts/simsun.ttc'
-# macOS 字体：苹方 (PingFang)
+# macOS fonts: PingFang
 FONT_PATHS_MAC = [
     '/System/Library/Fonts/PingFang.ttc',                     
     '/System/Library/Fonts/Supplemental/Songti.ttc',          
@@ -47,8 +47,8 @@ FONT_PATHS_MAC = [
 
 
 def load_fonts():
-    """加载字体，返回 (大字体, 小字体, 颜文字字体)"""
-    # 将 Mac 和 Windows 的路径都放入列表，程序会自动按顺序寻找存在的那个
+    """Load fonts; returns (large font, small font, kaomoji font)."""
+    # List both macOS and Windows paths; the first one that exists is used
     all_paths = FONT_PATHS_MAC + [FONT_PATH_WIN1, FONT_PATH_WIN2]
     
     for path in all_paths:
@@ -62,13 +62,13 @@ def load_fonts():
             except Exception as e:
                 print(f"[WARN] Failed to load {path}: {e}")
                 continue
-    # 都没有就用默认字体
+    # Fall back to the default font if none of them exist
     print("[WARN] No Chinese font found, using default font (kaomoji may not display)")
     default = ImageFont.load_default()
     return default, default, default
 
 
-# 全局加载字体
+# Load the fonts once at module level
 FONT_LARGE, FONT_SMALL, FONT_KAOMOJI = load_fonts()
 
 shared_frame = None          # 存放摄像头最新的一帧画面
@@ -150,18 +150,18 @@ def emotion_worker(interval, snapshot_writer, smoother, detector_backend=DEFAULT
     while is_running:
         start_time = time.time()
         
-        # 1. 安全地获取一张最新画面的拷贝
+        # 1. Safely take a copy of the latest frame
         current_frame = None
         with frame_lock:
             if shared_frame is not None:
-                current_frame = copy.deepcopy(shared_frame) # 必须 copy，否则主线程更新画面会引发冲突
+                current_frame = copy.deepcopy(shared_frame) # must copy; otherwise the main thread's frame updates would race with us
                 
-        # 2. 如果拿到了画面，开始调用分析
+        # 2. If we got a frame, run the analysis
         if current_frame is not None:
             captured_at = time.time()
             status, result, error_message = analyze_frame(current_frame, detector_backend)
             if status == "ok" and result is not None:
-                shared_result = result # 更新全局结果，主线程画图时会自动拿到新数据
+                shared_result = result # update the shared result; the main thread picks it up when drawing
 
                 dominant, confidence, smoothed_emotions = smoother.add(
                     captured_at, result.get('emotion', {})
@@ -181,7 +181,7 @@ def emotion_worker(interval, snapshot_writer, smoother, detector_backend=DEFAULT
                         emotions=smoothed_emotions,
                     )
 
-                # 记录数据用于保存
+                # record the data for saving
                 record = {
                     'timestamp': captured_at,
                     'dominant_emotion': result.get('dominant_emotion'),
@@ -189,7 +189,7 @@ def emotion_worker(interval, snapshot_writer, smoother, detector_backend=DEFAULT
                 }
                 out_data.append(record)
 
-                # 终端打印 (可选)
+                # console output (optional)
                 if dominant is not None:
                     top3 = dict(sorted(smoothed_emotions.items(), key=lambda x: -x[1])[:3])
                     print(f"[{len(out_data):03d}] {dominant:>8s}  |  {top3}")
@@ -208,7 +208,7 @@ def emotion_worker(interval, snapshot_writer, smoother, detector_backend=DEFAULT
                     print(f"[Vision] status={status}{detail}")
             last_status = status
 
-        # 3. 计算这一轮分析花了多长时间，动态睡眠以保持 interval 间隔
+        # 3. Measure how long this round took and sleep just enough to keep the interval
         elapsed = time.time() - start_time
         sleep_time = max(0, interval - elapsed)
         time.sleep(sleep_time)
@@ -276,7 +276,7 @@ def analyze_frame(frame, detector_backend=DEFAULT_DETECTOR_BACKEND):
 
 
 def draw_results(frame, result):
-    """用 Pillow 在画面上绘制情感信息 + 颜文字"""
+    """Draw the emotion info panel and a kaomoji onto the frame with Pillow."""
     if result is None:
         cv2.putText(frame, "No face detected", (20, 40),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 255), 2)
@@ -290,18 +290,18 @@ def draw_results(frame, result):
     pil_img = Image.fromarray(frame_rgb)
     draw = ImageDraw.Draw(pil_img)
 
-    # ===== 左上角信息面板 =====
+    # ===== Top-left info panel =====
     x, y, w, h = 10, 10, 280, 130
     draw.rectangle([x, y, x + w, y + h], fill=(30, 30, 30))
 
-    # 主情感
+    # dominant emotion
     emotion_label = f"Emotion: {dominant_emotion.upper()}"
     draw.text((x + 10, y + 8), emotion_label, fill=(0, 255, 120), font=FONT_LARGE)
 
-    # 各情感百分比
+    # per-emotion percentages
     sorted_emotions = sorted(emotions.items(), key=lambda t: t[1], reverse=True)[:4]
     for i, (name, score) in enumerate(sorted_emotions):
-        # 进度条
+        # bar
         bar_width = int(score * 1.5)
         draw.rectangle(
             [x + 10, y + 42 + i * 20, x + 10 + bar_width, y + 56 + i * 20],
@@ -310,7 +310,7 @@ def draw_results(frame, result):
         draw.text((x + 10, y + 40 + i * 20), f"{name}: {score:.1f}%",
                   fill=(255, 255, 255), font=FONT_SMALL)
 
-    # ===== 颜文字覆盖在脸上 =====
+    # ===== Kaomoji overlay on the face =====
     kaomoji_map = {
         'happy':    'o(*^▽^*)o',
         'sad':      'o(╥﹏╥)o',
@@ -326,16 +326,16 @@ def draw_results(frame, result):
     if region:
         rx, ry, rw, rh = region.get('x', 0), region.get('y', 0), region.get('w', 0), region.get('h', 0)
         if all([rx, ry, rw, rh]):
-            # 人脸框 (用 OpenCV 画，因为要画在最终 frame 上)
+            # face box (drawn with OpenCV because it goes onto the final frame)
             cv2.rectangle(frame, (rx, ry), (rx + rw, ry + rh), (0, 255, 120), 2)
 
-            # 颜文字位置：脸上方
+            # kaomoji position: above the face
             text_x = rx
             text_y = ry - 35
             if text_y < 30:
                 text_y = ry + rh + 10
 
-            # 画颜文字背景 + 文字
+            # draw the kaomoji background + text
             bbox = draw.textbbox((text_x, text_y), kaomoji, font=FONT_KAOMOJI)
             draw.rectangle(bbox, fill=(0, 0, 0))
             draw.text((text_x, text_y), kaomoji, fill=(255, 255, 0), font=FONT_KAOMOJI)
@@ -433,7 +433,7 @@ def main():
         target=emotion_worker,
         args=(args.interval, snapshot_writer, smoother, args.detector_backend),
     )
-    analyzer_thread.daemon = True # 设置为守护线程，主线程死它就死
+    analyzer_thread.daemon = True # daemon thread: it dies together with the main thread
     analyzer_thread.start()
 
     out_data = []
@@ -494,7 +494,7 @@ def main():
 
 
 
-            # 用最近一次结果绘制画面
+            # draw the frame using the most recent result
             frame = draw_results(frame, shared_result)
 
             # FPS
@@ -525,7 +525,7 @@ def main():
         camera.close()
         cv2.destroyAllWindows()
 
-        # 保存 JSON
+        # save JSON
         if out_data:
             def convert(obj):
                 if isinstance(obj, np.floating):

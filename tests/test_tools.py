@@ -49,3 +49,39 @@ def test_set_expression_rejects_invalid_type_before_post(monkeypatch):
 
     with pytest.raises(ValidationError):
         tools.set_expression.invoke({"type": "confused"})
+
+
+def test_move_reports_effective_duration_and_remaining_budget(monkeypatch):
+    def fake_post(_endpoint, _payload):
+        return True, {
+            "status": "success",
+            "duration": 0.75,
+            "speed": 0.8,
+            "remaining_after_move_seconds": 0.0,
+        }
+
+    monkeypatch.setattr(tools, "_post", fake_post)
+
+    result = tools.move_forward.invoke({"duration": 2.0, "speed": 0.8})
+
+    assert result == (
+        "movement accepted: direction=forward, duration=0.75s, "
+        "speed=0.8, remaining_budget=0.0s"
+    )
+
+
+def test_move_surfaces_structured_pi_error(monkeypatch):
+    def fake_post(_endpoint, _payload):
+        return False, {
+            "detail": {
+                "code": "direction_budget_exhausted",
+                "message": "No boot-forward travel time remains",
+            }
+        }
+
+    monkeypatch.setattr(tools, "_post", fake_post)
+
+    assert tools.move_forward.invoke({}) == (
+        "FAILED: direction_budget_exhausted: "
+        "No boot-forward travel time remains"
+    )

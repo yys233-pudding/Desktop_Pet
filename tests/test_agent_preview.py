@@ -8,12 +8,6 @@ os.environ.setdefault("OPENAI_API_KEY", "test-key-not-real")
 from pc import agent
 
 
-def test_turn_around_phrases_are_robot_actions():
-    assert agent._is_robot_action_request("Turn around again.")
-    assert agent._is_robot_action_request("Spin around clockwise.")
-    assert agent._is_robot_action_request("原地转圈")
-
-
 def test_llm_gets_one_retry_when_it_only_narrates_movement(monkeypatch):
     calls = []
 
@@ -90,7 +84,7 @@ def test_clear_movement_falls_back_after_both_llm_attempts(monkeypatch):
     action, _ = agent.run_chat("Tommy, can you turn left?", [])
 
     assert calls == [True, True]
-    assert executed == [{"duration": 1.0, "speed": 0.8}]
+    assert executed == [{}]
     assert action["tool"] == "turn_left"
     assert action["speak_text"] == "Turning left now."
     assert "clear_command_fallback" in action["path"]

@@ -31,6 +31,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
@@ -53,7 +54,7 @@ from langgraph.graph.message import add_messages
 from pc import console_state
 from pc.tools import all_tools
 from voice.tts import speak as tts_speak
-from voice.dialogue import extract_dialogue_state
+from voice.dialogue import extract_dialogue_state, normalize_language
 
 logger = logging.getLogger(__name__)
 
@@ -135,10 +136,10 @@ A) IF INPUT IS A SYSTEM STATE — decide by priority (highest first):
 B) IF INPUT IS A VOICE COMMAND — map it to the tool (commands may be Chinese or English):
 - 向前走 / 前进 / go forward(s)       -> move_forward(duration=2, speed=0.8)
 - 后退 / go back / move backward(s)   -> move_backward(duration=2, speed=0.8)
-- 左转 / turn left                    -> turn_left(duration=1, speed=0.5)
-- 右转 / turn right                   -> turn_right(duration=1, speed=0.5)
-- 转身 / 转一圈 / turn around / spin around
-                                        -> turn_around(direction="left", duration=2, speed=0.7)
+- 左转 / turn left                    -> turn_left()
+- 右转 / turn right                   -> turn_right()
+- 转身 / 掉头 / turn around           -> turn_around(direction="left")
+- 转一圈 / 原地转圈 / spin around     -> spin(direction="left")
 - 停 / 停下 / stop                    -> stop_robot()
 - 紧急停止 / 危险                     -> emergency_stop()
 - 开心点 / 笑一个 / be happy (etc.)   -> set_expression(type=happy|sad|angry|neutral|tired|warning)
@@ -165,8 +166,9 @@ the user's intent.
 Examples are illustrative, not exhaustive:
 - move/go forward or forwards -> move_forward(duration=2, speed=0.8)
 - move/go back, backward, backwards, or back up -> move_backward(duration=2, speed=0.8)
-- turn left/right -> turn_left/turn_right(duration=1, speed=0.5)
-- turn around, spin around, 转身, 转一圈 -> turn_around
+- turn left/right -> turn_left/turn_right (one calibrated 90-degree turn)
+- turn around, 转身, 掉头 -> turn_around (180 degrees)
+- spin around, full circle, 转一圈, 原地转圈 -> spin (360 degrees)
 - stop/halt -> stop_robot
 - emergency stop -> emergency_stop
 
@@ -196,8 +198,11 @@ You are {{PET_NAME}}, a caring desktop robot pet with memory.
 {{PERSONA_STYLE}}
 
 IMPORTANT LANGUAGE RULE:
-- Interpret the user's input as English.
-- Respond in English only, even when recognition is unclear.
+- The user may speak English or Chinese; understand either.
+- Reply in the language of the current user message: Chinese for Chinese
+  input, English otherwise.{{LANGUAGE_HINT}}
+- When the user speaks Chinese, prefer robot_speak with a short Chinese
+  sentence over play_voice (its clips are English).
 - Never use emoji or emoticons.
 - Keep spoken content short: 1–2 sentences.
 
@@ -250,13 +255,17 @@ Movement tools are eligible ONLY when explicitly requested by the user:
   move_backward(duration=2, speed=0.8)
 
 - 左转, turn left:
-  turn_left(duration=1, speed=0.8)
+  turn_left()
 
 - 右转, turn right:
-  turn_right(duration=1, speed=0.8)
+  turn_right()
 
-- 转身、转一圈、原地转圈, turn around, spin around:
-  turn_around(direction="left", duration=2, speed=0.7)
+- 转身、掉头, turn around:
+  turn_around(direction="left")
+  If the user explicitly asks for clockwise/right, use direction="right".
+
+- 转一圈、原地转圈, spin around, full circle:
+  spin(direction="left")
   If the user explicitly asks for clockwise/right, use direction="right".
 
 - 停、停下, stop:
@@ -334,6 +343,20 @@ If play_voice or robot_speak was selected, do not call set_expression afterward.
 
 If no meaningful action is possible, call noop(), then provide a short final response.
 
+============================================================
+6. MULTI-STEP BEHAVIORS
+
+For a request that naturally needs multiple actions (for example dance,
+patrol, celebrate, stretch, or a routine), call execute_sequence exactly once
+and put the complete ordered plan in its actions list. Allowed step tools are:
+set_expression, move_forward, move_backward, turn_left, turn_right,
+turn_around, spin, stop_robot, play_voice, and robot_speak.
+
+Do not put execute_sequence, emergency_stop, noop, warn_user, or comfort_user
+inside a sequence. Use on_error="abort" unless the user explicitly asks to
+continue after a failed step. pre_speak and post_speak are optional short
+sentences and should use the user's current language.
+
 Remember: exactly one tool initially, then final text with zero additional tool calls.
 """.strip()
 
@@ -365,8 +388,20 @@ def _sensor_prompt() -> str:
     return _render_prompt(SYSTEM_PROMPT_TEMPLATE)
 
 
-def _chat_prompt() -> str:
-    return _render_prompt(CHAT_SYSTEM_PROMPT_TEMPLATE)
+# What the chat prompt says once the recogniser has named a language. The
+# prompt already tells the model to follow the user's language; this removes
+# the ambiguity of a mixed utterance ("Pip, 讲个笑话").
+_LANGUAGE_HINTS = {
+    "zh": " The current message was recognised as Chinese; reply in Chinese.",
+    "en": " The current message was recognised as English; reply in English.",
+}
+
+
+def _chat_prompt(language: str | None = None) -> str:
+    """The chat prompt; *language* is the STT verdict for the current turn."""
+    hint = _LANGUAGE_HINTS.get(normalize_language(language), "")
+    prompt = _render_prompt(CHAT_SYSTEM_PROMPT_TEMPLATE)
+    return prompt.replace("{{LANGUAGE_HINT}}", hint)
 
 
 def _movement_prompt() -> str:
@@ -404,6 +439,7 @@ _MOVEMENT_TOOL_NAMES = {
     "turn_left",
     "turn_right",
     "turn_around",
+    "spin",
     "stop_robot",
     "emergency_stop",
 }
@@ -511,15 +547,6 @@ def _build_agent(
     return graph.compile()
 
 
-def _build_direct_agent(prompt_provider: Callable[[], str], kind: str):
-    """Compile a single-step graph that cannot emit tool calls."""
-    graph = StateGraph(AgentState)
-    graph.add_node("llm", _make_direct_llm_node(prompt_provider, kind))
-    graph.add_edge(START, "llm")
-    graph.add_edge("llm", END)
-    return graph.compile()
-
-
 def _build_movement_agent():
     """Build a one-movement-only graph.
 
@@ -557,7 +584,21 @@ def _build_movement_agent():
 agent = _build_agent(_sensor_prompt, "sensor")
 chat_agent = _build_agent(_chat_prompt, "chat")
 movement_agent = _build_movement_agent()
-direct_chat_agent = _build_direct_agent(_chat_prompt, "chat")
+
+# One compiled chat graph per recognised language. The topology is identical;
+# only the system prompt's language hint differs, and the prompt provider is
+# fixed when a graph is built, so the graphs are cached instead of rebuilt for
+# every utterance. "" is the graph without a hint (text chat, older callers).
+_chat_agents: dict[str, object] = {"": chat_agent}
+
+
+def _chat_agent_for(language: str | None = None):
+    """The chat graph whose system prompt is written for *language*."""
+    language = normalize_language(language)
+    if language not in _chat_agents:
+        _chat_agents[language] = _build_agent(lambda: _chat_prompt(language), "chat")
+    return _chat_agents[language]
+
 
 # ── Token Management: Chat History Truncator ───────────────────────────────
 # Automatically truncates by token count, keeping recent messages to prevent overflow
@@ -570,30 +611,10 @@ _trim_history = trim_messages(
 )
 
 
-import re
-
-_ROBOT_ACTION_RE = re.compile(
-    r"(?:"
-    r"向前走|前进|后退|倒退|左转|右转|转身|转一圈|原地转圈|停下|紧急停止|"
-    r"设置表情|换个表情|开心点|笑一个|打个招呼|"
-    r"提醒我|鼓励我|给我加油|用机器人说|朗读|"
-    r"\b(?:move|go)\s+(?:forwards?|back(?:wards?)?)\b|"
-    r"\bturn\s+(?:left|right|around)\b|\bspin\s+around\b|\b(?:emergency\s+)?stop\b|"
-    r"\bset\s+(?:the\s+)?expression\b|\b(?:say|speak|greet|remind|encourage)\b"
-    r")",
-    flags=re.IGNORECASE,
-)
-
-
-def _is_robot_action_request(text: str) -> bool:
-    """Return whether chat text explicitly requests a physical robot action."""
-    return bool(_ROBOT_ACTION_RE.search(text))
-
-
 _MOVEMENT_REQUEST_RE = re.compile(
-    r"向前走|前进|后退|倒退|左转|右转|转身|转一圈|原地转圈|停下|停止|紧急停止|"
+    r"向前走|前进|后退|倒退|左转|右转|转身|掉头|转一圈|原地转圈|停下|停止|紧急停止|"
     r"\b(?:move|go)\s+(?:forwards?|back(?:wards?)?)\b|\bback\s+up\b|"
-    r"\bturn\s+(?:left|right|around)\b|\bspin\s+around\b|"
+    r"\bturn\s+(?:left|right|around)\b|\bspin\s+around\b|\bfull\s+circle\b|"
     r"\b(?:emergency\s+)?(?:stop|halt)\b",
     flags=re.IGNORECASE,
 )
@@ -636,18 +657,23 @@ def _execute_clear_movement_fallback(text: str) -> dict | None:
         tool_name, speak_text = "emergency_stop", "Emergency stop activated."
     elif re.search(r"\b(?:stop|halt)\b|停下|停止", normalized):
         tool_name, speak_text = "stop_robot", "Stopped."
-    elif re.search(r"\b(?:turn|spin)\s+around\b|转身|转一圈|原地转圈", normalized):
+    elif re.search(r"\bspin\s+around\b|\bfull\s+circle\b|转一圈|原地转圈", normalized):
+        direction = "right" if re.search(r"\b(?:right|clockwise)\b|顺时针", normalized) else "left"
+        tool_name = "spin"
+        args = {"direction": direction}
+        speak_text = "Spinning one full circle now."
+    elif re.search(r"\bturn\s+around\b|转身|掉头", normalized):
         direction = "right" if re.search(r"\b(?:right|clockwise)\b|顺时针", normalized) else "left"
         tool_name = "turn_around"
-        args = {"direction": direction, "duration": 2.0, "speed": 0.7}
+        args = {"direction": direction}
         speak_text = "Turning around now."
     elif re.search(r"\bturn\s+left\b|左转", normalized):
         tool_name = "turn_left"
-        args = {"duration": 1.0, "speed": 0.5}
+        args = {}
         speak_text = "Turning left now."
     elif re.search(r"\bturn\s+right\b|右转", normalized):
         tool_name = "turn_right"
-        args = {"duration": 1.0, "speed": 0.5}
+        args = {}
         speak_text = "Turning right now."
     elif re.search(r"\b(?:move|go)\s+back(?:wards?)?\b|\bback\s+up\b|后退|倒退", normalized):
         tool_name = "move_backward"
@@ -957,7 +983,8 @@ def run_agent(state_str: str) -> dict:
     return _call_with_timeout(agent, messages, max_retries=1)
 
 
-def run_chat(text: str, history: list[dict], sensor_state: dict | None = None) -> tuple[dict, list[dict]]:
+def run_chat(text: str, history: list[dict], sensor_state: dict | None = None,
+             language: str | None = None) -> tuple[dict, list[dict]]:
     """
     Chat call with memory (for voice conversation).
 
@@ -970,6 +997,9 @@ def run_chat(text: str, history: list[dict], sensor_state: dict | None = None) -
         text: What the user said
         history: Chat history [{"role": "user"/"assistant", "content": "..."}, ...]
         sensor_state: Latest sensor fusion state (optional, injected into chat context)
+        language: Language the recogniser reported for this utterance
+                  ("en" / "zh"); None (the console's text chat) leaves the
+                  prompt's own "reply in the user's language" rule alone
 
     Returns: (action_dict, updated_history)
     """
@@ -1005,7 +1035,7 @@ def run_chat(text: str, history: list[dict], sensor_state: dict | None = None) -
 
     # All chat requests use the tool-enabled agent.
     # The system prompt guarantees exactly one tool call per user turn.
-    target_agent = chat_agent
+    target_agent = _chat_agent_for(language)
     action = _call_with_timeout(target_agent, messages, max_retries=1)
 
     # Let the LLM interpret language first. If it only narrates a clear

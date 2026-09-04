@@ -1,12 +1,23 @@
 """
-pi_server.py
+pi/server.py
 ============
-Server running on Raspberry Pi.
-Acts as an execution node (Hardware Executor), listening for HTTP commands from the PC
-(via mcp/executor.py) to control real hardware (play sound, control motors, change screen expressions, etc.).
+Server running on the Raspberry Pi.
+Acts as the execution node (hardware executor): it listens for HTTP commands from
+the PC (pc/tools.py, pc/server.py, pc/console.py) and drives the hardware
+(speech, motors, screen expressions).
 
 How to start:
-    uvicorn pi_server:app --host 0.0.0.0 --port 8000
+    python pi/start.py            # server + sensor push + voice loop
+    uvicorn pi.server:app --host 0.0.0.0 --port 8000   # server only
+
+Speech (/speak): the voice recipe (neural voice, pacing, sox effects, espeak-ng
+fallback) is the active TTS_PROFILE from voice/profiles.py; the request may carry
+the language ("en" / "zh") so a Chinese reply is read by a Chinese-capable voice,
+and when it does not, the language is inferred from the text. When the request
+carries a voice_key and a pre-rendered clip for it exists in the voice library
+(pi/voices or PET_VOICE_LIBRARY, built with scripts/build_voice_library.py) whose
+recorded text, tone and profile match, the clip is played instead of synthesizing;
+any mismatch falls back to live synthesis.
 
 Audio dependency installation (on Raspberry Pi OS):
     sudo apt update
@@ -23,6 +34,8 @@ Audio dependency installation (on Raspberry Pi OS):
 """
 
 import asyncio
+from contextlib import asynccontextmanager
+import json
 import logging
 import os
 import re
@@ -32,6 +45,11 @@ import threading
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from dotenv import load_dotenv
+
+REPOSITORY_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+load_dotenv(os.path.join(REPOSITORY_ROOT, ".env"))
+
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
@@ -40,6 +58,13 @@ from typing import Literal
 from comm.auth import verify_secret, SECRET_HEADER
 from comm.expressions import ExpressionName
 from pi import expression_display
+from pi.motion_serial import (
+    MotionCommandRejected,
+    MotionTransportError,
+    SerialMotionBridge,
+)
+from voice.dialogue import normalize_language, text_language
+from voice.profiles import active_profile, edge_params, espeak_command, sox_command
 
 # ── Logging Configuration ───────────────────────────────────────────────────
 logging.basicConfig(
@@ -49,8 +74,21 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+_motion_bridge = SerialMotionBridge.from_env()
+_TURN_90_SECONDS = max(
+    0.1, min(float(os.getenv("MOTION_TURN_90_SECONDS", "1.0")), 7.5)
+)
+_TURN_SPEED = 0.8
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    yield
+    _motion_bridge.close()
+
+
 # ── FastAPI Application ────────────────────────────────────────────────────
-app = FastAPI(title="Pi Hardware Server", version="1.0.0")
+app = FastAPI(title="Pi Hardware Server", version="1.0.0", lifespan=lifespan)
 
 
 # ── Auth Middleware ─────────────────────────────────────────────────────────
@@ -72,6 +110,8 @@ async def auth_middleware(request: Request, call_next):
 # B8: rate must be empty or a signed percentage like +10% / -20% (mirrors
 # pc/console_state.py's _RATE_RE, which is the same contract on the PC side).
 _RATE_RE = re.compile(r"^[+-]\d{1,3}%$")
+# voice_key names a file in the voice library, so it is restricted to a safe charset.
+_VOICE_KEY_RE = re.compile(r"^[a-z0-9_]{1,32}$")
 
 
 class SpeakRequest(BaseModel):
@@ -79,12 +119,21 @@ class SpeakRequest(BaseModel):
     tone: Literal["normal", "friendly", "warning"] = "normal"
     voice: str = ""  # B8: edge-tts voice name override, e.g. "en-US-GuyNeural"
     rate: str = ""   # B8: edge-tts/espeak-ng speed override, e.g. "+10%" / "-20%"
+    voice_key: str = ""  # optional pre-rendered clip key (play_voice message); unknown keys are ignored
+    language: str = ""   # "en" / "zh"; empty (or unrecognised) → inferred from the text
 
     def __init__(self, **data):
         if "text" in data:
             data["text"] = str(data["text"]).strip()[:500]  # Truncate to prevent injection
+        if "voice_key" in data:
+            key = str(data["voice_key"] or "").strip().lower()   # None → no key
+            data["voice_key"] = key if _VOICE_KEY_RE.match(key) else ""
         if "voice" in data:
-            data["voice"] = str(data["voice"]).strip()[:60]  # Truncate; any name is passed through as-is
+            data["voice"] = str(data["voice"] or "").strip()[:60]  # Truncate; None → default voice
+        if "language" in data:
+            # Loose tags ("zh-CN", "english") are accepted; anything else is
+            # dropped so handle_speak falls back to the language of the text.
+            data["language"] = normalize_language(data["language"])
         if "rate" in data:
             rate = str(data["rate"]).strip()
             if rate and not _RATE_RE.match(rate):
@@ -99,6 +148,9 @@ class MoveRequest(BaseModel):
     direction: Literal["forward", "backward", "left", "right"]
     duration: float = 1.0
     speed: float = 0.5
+    # 0 keeps legacy/manual time-based turns but marks heading unreliable.
+    # PC motion tools send 1 (90°), 2 (180°), or 4 (360°).
+    quarter_turns: Literal[0, 1, 2, 4] = 0
 
     def __init__(self, **data):
         if "duration" in data:
@@ -106,6 +158,8 @@ class MoveRequest(BaseModel):
         if "speed" in data:
             data["speed"] = max(0.0, min(float(data["speed"]), 1.0))
         super().__init__(**data)
+        if self.direction in {"forward", "backward"} and self.quarter_turns:
+            raise ValueError("quarter_turns must be 0 for forward/backward")
 
 class StopRequest(BaseModel):
     emergency: bool = False
@@ -126,58 +180,57 @@ def health_check():
     """Root path: used for network liveness check (e.g., PC-side ping_pi)"""
     return {"status": "ok", "msg": "Pi Hardware Server is running"}
 
+
+@app.get("/motion/status")
+def motion_status():
+    """Report live ESP32 heading, motion and per-direction travel budgets."""
+    try:
+        hardware = _motion_bridge.query_status()
+    except MotionTransportError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "esp32_unavailable",
+                "message": str(exc),
+                "motion": _motion_bridge.status(),
+            },
+        ) from exc
+    return {
+        "status": "ok",
+        "motion": _motion_bridge.status(),
+        "hardware": hardware,
+    }
+
 # ── TTS Implementation ─────────────────────────────────────────────────────
 
-# tone → espeak-ng speed mapping (default speed 175 wpm)
-_ESPEAK_RATE = {"normal": 150, "friendly": 130, "warning": 175}
-
-
-def _speak_espeak(text: str, tone: str = "normal", rate: str = "") -> None:
+def _speak_espeak(text: str, tone: str = "normal", rate: str = "", language: str = "en") -> None:
     """Synthesize and play locally with espeak-ng (offline, most reliable).
 
     espeak-ng has no equivalent of edge-tts named voices, so `voice` is not
     accepted here (the caller ignores it for this path). `rate`, if given, is
     a signed percentage (already validated by SpeakRequest) applied on top of
-    the tone's base speed, e.g. "+10%" on a 150wpm base → 165wpm.
+    the active profile's base speed for the tone, e.g. "+10%" on 150 wpm → 165 wpm.
+    `language` picks the profile's espeak voice ("en" → en-us, "zh" → cmn).
     """
-    base_speed = _ESPEAK_RATE.get(tone, 150)
-    speed = base_speed
-    if rate:
-        pct = int(rate[:-1])  # strip trailing '%'; sign is preserved
-        speed = max(1, round(base_speed * (1 + pct / 100)))
-    # -v en-us → English voice
-    # -s <rate> → speed (words per minute)
-    # -a 180   → volume (0-200)
     result = subprocess.run(
-        ["espeak-ng", "-v", "en-us", "-s", str(speed), "-a", "180", text],
+        espeak_command(active_profile(), text, tone, rate, language),
         capture_output=True,
     )
     if result.returncode != 0:
         raise RuntimeError(f"espeak-ng failed: {result.stderr.decode()}")
 
 
-async def _speak_edge_async(text: str, tone: str = "normal", voice: str = "", rate: str = "") -> None:
+async def _speak_edge_async(
+    text: str, tone: str = "normal", voice: str = "", rate: str = "", language: str = "en",
+) -> None:
     """Cloud synthesis with edge-tts → sox adds cute robot sound effect → play"""
     import edge_tts  # Import only when needed
 
-    # Simulate Rocky's voice from "Project Hail Mary": neutral + chord resonance + synthetic texture
-    # Yunxi (male voice) as base, rely on sox pitch-shifting for neutralization + chorus for chord layering
-    # B8: an explicit `voice` from the request overrides the env/default; empty keeps prior behavior.
-    voice = voice or os.getenv("TTS_VOICE", "en-US-GuyNeural")
-    # Slow and steady speech rate (Rocky speaks calmly)
-    rate_map = {"normal": "-8%", "friendly": "-10%", "warning": "+2%"}
-    vol_map  = {"normal": "+0%", "friendly": "+0%",  "warning": "+15%"}
-    pitch_map = {"normal": "+0Hz", "friendly": "+0Hz", "warning": "+0Hz"}
-    # B8: an explicit `rate` from the request overrides the tone-based default; empty keeps prior behavior.
-    rate = rate or rate_map.get(tone, "+8%")
-
-    communicate = edge_tts.Communicate(
-        text=text,
-        voice=voice,
-        rate=rate,
-        volume=vol_map.get(tone, "+0%"),
-        pitch=pitch_map.get(tone, "+15Hz"),
-    )
+    # The neural voice and per-tone rate/volume/pitch come from the active
+    # TTS_PROFILE (voice/profiles.py); an explicit request voice/rate (console B8)
+    # overrides the profile, unless the voice cannot speak `language`.
+    profile = active_profile()
+    communicate = edge_tts.Communicate(text=text, **edge_params(profile, tone, voice, rate, language))
 
     with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as f:
         tmp_path = f.name
@@ -187,10 +240,7 @@ async def _speak_edge_async(text: str, tone: str = "normal", voice: str = "", ra
     try:
         await communicate.save(tmp_path)
 
-        # Use sox to add cute robot sound effect:
-        #   pitch 250   → overall pitch shift (cuter)
-        #   echo 0.8 0.7 6 0.4 → slight metallic echo (robot feel)
-        #   treble +3   → boost high frequencies (crisper, bouncy)
+        # sox post-processing; the effect chain is part of the profile
         has_sox = subprocess.run(
             ["which", "sox"], capture_output=True
         ).returncode == 0
@@ -201,15 +251,8 @@ async def _speak_edge_async(text: str, tone: str = "normal", voice: str = "", ra
                 ["mpg123", "-q", "-w", wav_path, tmp_path],
                 check=True, capture_output=True,
             )
-            # Rocky sound chain: pitch shift neutralization → chorus (chord layering) → reverb (spatial resonance) → high-freq clarity
             subprocess.run(
-                ["sox", wav_path, robot_path,
-                 "pitch", "150",
-                 "chorus", "0.5", "0.9", "50", "0.4", "0.25", "2", "-t",
-                           "60", "0.32", "0.4", "1.3", "-s",
-                 "reverb", "50",
-                 "treble", "+2",
-                 "gain", "-n", "-2"],
+                sox_command(profile, wav_path, robot_path),
                 check=True, capture_output=True,
             )
             # Play processed audio
@@ -231,11 +274,13 @@ async def _speak_edge_async(text: str, tone: str = "normal", voice: str = "", ra
                 pass
 
 
-def _tts(text: str, tone: str = "normal", voice: str = "", rate: str = "") -> dict:
+def _tts(text: str, tone: str = "normal", voice: str = "", rate: str = "", language: str = "en") -> dict:
     """
     TTS dispatch function (explicit dependency injection strategy):
-    1. Try edge-tts first (better English quality, needs network + mpg123)
+    1. Try edge-tts first (better quality, needs network + mpg123)
     2. Fall back to espeak-ng (local offline, pre-installed on Pi)
+
+    `language` ("en" / "zh") selects the voice both engines speak with.
     """
     # Option A: edge-tts
     try:
@@ -243,7 +288,7 @@ def _tts(text: str, tone: str = "normal", voice: str = "", rate: str = "") -> di
         result = subprocess.run(["which", "mpg123"], capture_output=True)
         if result.returncode == 0:
             # edge-tts is async; use asyncio.run() in sync route
-            asyncio.run(_speak_edge_async(text, tone, voice, rate))
+            asyncio.run(_speak_edge_async(text, tone, voice, rate, language))
             logger.info("[TTS] Played successfully with edge-tts")
             return {"status": "success", "engine": "edge-tts"}
     except ImportError:
@@ -253,7 +298,7 @@ def _tts(text: str, tone: str = "normal", voice: str = "", rate: str = "") -> di
 
     # Option B: espeak-ng (voice is ignored here; see _speak_espeak docstring)
     try:
-        _speak_espeak(text, tone, rate)
+        _speak_espeak(text, tone, rate, language)
         logger.info("[TTS] Played successfully with espeak-ng")
         return {"status": "success", "engine": "espeak-ng"}
     except FileNotFoundError:
@@ -263,6 +308,54 @@ def _tts(text: str, tone: str = "normal", voice: str = "", rate: str = "") -> di
         )
     except RuntimeError as e:
         raise HTTPException(status_code=500, detail=f"espeak-ng error: {e}")
+
+
+# ── Voice library: pre-rendered clips (scripts/build_voice_library.py) ──────
+# A clip is played only when the request's voice_key exists in manifest.json,
+# the manifest text equals the text being spoken (so changed sit thresholds
+# never play stale wording) and the clip was rendered with the active profile.
+VOICE_LIBRARY_DIR = os.getenv(
+    "PET_VOICE_LIBRARY",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "voices"),
+)
+_manifest_cache = {"mtime": None, "data": {}}
+
+
+def _load_manifest() -> dict:
+    path = os.path.join(VOICE_LIBRARY_DIR, "manifest.json")
+    try:
+        mtime = os.path.getmtime(path)
+    except OSError:
+        return {}
+    if _manifest_cache["mtime"] != mtime:
+        try:
+            with open(path, encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, ValueError) as exc:
+            logger.warning("[Voice library] cannot read %s: %s", path, exc)
+            data = {}
+        _manifest_cache["mtime"] = mtime
+        _manifest_cache["data"] = data if isinstance(data, dict) else {}
+    return _manifest_cache["data"]
+
+
+def library_clip(key: str, text: str, tone: str = "friendly") -> "str | None":
+    """Path of the pre-rendered clip for ``key`` if its text, tone and profile all match."""
+    if not key or not _VOICE_KEY_RE.match(key):
+        return None
+    manifest = _load_manifest()
+    if manifest.get("profile") != active_profile().name or manifest.get("tone") != tone:
+        return None
+    entry = (manifest.get("clips") or {}).get(key)
+    if not isinstance(entry, dict) or (entry.get("text") or "").strip() != text.strip():
+        return None
+    filename = os.path.basename(str(entry.get("file") or f"{key}.wav"))
+    path = os.path.join(VOICE_LIBRARY_DIR, filename)
+    return path if os.path.isfile(path) else None
+
+
+def _play_clip(path: str) -> None:
+    subprocess.run(["aplay", "-q", path], check=True, capture_output=True)
 
 
 # Serialize playback: concurrent /speak requests (sensor reminder + chat reply)
@@ -276,22 +369,111 @@ _expression_lock = threading.Lock()
 
 @app.post("/speak")
 def handle_speak(req: SpeakRequest):
-    logger.info(f"🔊 Speaking [{req.tone}]: {req.text}")
+    # The PC sends the language it recognised; older builds do not, so fall back
+    # to reading it off the text itself.
+    language = req.language or text_language(req.text)
+    logger.info(f"🔊 Speaking [{req.tone}/{language}]: {req.text}")
     with _speak_lock:
-        result = _tts(req.text, req.tone, req.voice, req.rate)
+        # Pre-rendered clip first, but only when the request carries no voice/rate
+        # override, so a console-selected voice is never silently ignored.
+        clip = library_clip(req.voice_key, req.text, req.tone) if not (req.voice or req.rate) else None
+        if clip:
+            try:
+                _play_clip(clip)
+                return {"action": "speak", "status": "success", "engine": "voice-library"}
+            except Exception as exc:  # noqa: BLE001 - fall back to live synthesis
+                logger.warning("[Voice library] %s failed (%s); falling back to TTS", clip, exc)
+        result = _tts(req.text, req.tone, req.voice, req.rate, language)
     return {"action": "speak", **result}
 
 @app.post("/move")
 def handle_move(req: MoveRequest):
-    logger.info(f"🤖 Moving: direction={req.direction}, duration={req.duration}s, speed={req.speed}")
-    # TODO: Call Pi motor driver GPIO control code here
-    return {"status": "success", "action": "move"}
+    # Pi is authoritative for calibrated turns. A caller cannot claim a 90°
+    # turn while supplying an unrelated duration or speed.
+    duration = req.duration
+    speed = req.speed
+    if req.direction in {"left", "right"} and req.quarter_turns:
+        duration = round(_TURN_90_SECONDS * req.quarter_turns, 3)
+        speed = _TURN_SPEED
+    logger.info(
+        "🤖 Moving: direction=%s, duration=%ss, speed=%s, quarter_turns=%s",
+        req.direction, duration, speed, req.quarter_turns,
+    )
+    try:
+        ack = _motion_bridge.move(
+            req.direction, duration, speed, req.quarter_turns,
+        )
+    except MotionCommandRejected as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": exc.code,
+                "message": exc.raw,
+                "motion": _motion_bridge.status(),
+            },
+        ) from exc
+    except MotionTransportError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "esp32_unavailable",
+                "message": str(exc),
+                "motion": _motion_bridge.status(),
+            },
+        ) from exc
+
+    response = {
+        "status": "success",
+        "action": "move",
+        "direction": req.direction,
+        "duration": duration,
+        "speed": speed,
+        "quarter_turns": req.quarter_turns,
+        "esp32_ack": ack.raw,
+    }
+    # MOVE ACK fields: direction, effective duration, speed, predicted remaining,
+    # and the number of calibrated quarter turns.
+    if len(ack.fields) >= 4:
+        try:
+            response["duration"] = float(ack.fields[1])
+            response["remaining_after_move_seconds"] = float(ack.fields[3])
+        except ValueError:
+            pass
+    if len(ack.fields) >= 5:
+        try:
+            response["quarter_turns"] = int(ack.fields[4])
+        except ValueError:
+            pass
+    if response.get("remaining_after_move_seconds") == -1.0:
+        response["remaining_after_move_seconds"] = None
+    return response
 
 @app.post("/stop")
 def handle_stop(req: StopRequest):
     logger.info(f"⏹ Stopping: emergency={req.emergency}")
-    # TODO: Call motor brake/stop logic here
-    return {"status": "success", "action": "stop"}
+    try:
+        ack = _motion_bridge.stop(req.emergency)
+    except MotionCommandRejected as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={"code": exc.code, "message": exc.raw},
+        ) from exc
+    except MotionTransportError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "esp32_unavailable",
+                "message": str(exc),
+                "motion": _motion_bridge.status(),
+            },
+        ) from exc
+    return {
+        "status": "success",
+        "action": "stop",
+        "emergency": req.emergency,
+        "esp32_ack": ack.raw,
+    }
+
 
 @app.post("/set_expression")
 def handle_expression(req: ExpressionRequest):

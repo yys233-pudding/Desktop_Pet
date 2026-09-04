@@ -6,6 +6,9 @@ Text-to-Speech (TTS) module.
 Prefers edge-tts (Microsoft Azure cloud synthesis, good quality).
 Automatically falls back to pyttsx3 (local offline synthesis) when no network is available.
 
+The language of the notice is read off the text itself, so a Chinese sentence is
+spoken by the profile's Chinese voice instead of an English one.
+
 Usage:
     from voice.tts import speak
     speak("Hello, I'm your desktop pet!")
@@ -23,35 +26,36 @@ import tempfile
 logger = logging.getLogger(__name__)
 
 # ── Voice Configuration ─────────────────────────────────────────────────────
-# English voice; override with another English edge-tts voice if desired.
-EDGE_TTS_VOICE = os.getenv("TTS_VOICE", "en-US-GuyNeural")
+# The neural voice and per-tone rate/volume/pitch come from the active
+# TTS_PROFILE (voice/profiles.py) — the same recipe the Pi uses — so the PC-side
+# fallback notices sound like the robot.
+from voice.dialogue import text_language
+from voice.profiles import active_profile, edge_params
 
-# tone → speed and volume mapping
-TONE_SETTINGS = {
-    "normal":   {"rate": "+0%",   "volume": "+0%"},
-    "friendly": {"rate": "-5%",   "volume": "+5%"},   # Slightly slower, gentle
-    "warning":  {"rate": "+10%",  "volume": "+15%"},  # Slightly faster, louder
-}
+
+def edge_kwargs(tone: str = "normal", language: str = "en") -> dict:
+    """edge-tts parameters for a PC-side notice: the active profile's voice and pacing.
+
+    ``language`` ("en" / "zh") picks the profile's voice for that language.
+    """
+    return edge_params(active_profile(), tone, language=language)
 
 
 # ── edge-tts Async Implementation ───────────────────────────────────────────
 
-async def _speak_edge_async(text: str, tone: str = "normal") -> None:
-    """Synthesize and play speech with edge-tts (async)"""
+async def _speak_edge_async(text: str, tone: str = "normal", language: str = "") -> None:
+    """Synthesize and play speech with edge-tts (async).
+
+    ``language`` defaults to the language of *text*, so callers never have to
+    think about it.
+    """
     try:
         import edge_tts
         import subprocess
     except ImportError:
         raise ImportError("Please install edge-tts: pip install edge-tts")
 
-    settings = TONE_SETTINGS.get(tone, TONE_SETTINGS["normal"])
-
-    communicate = edge_tts.Communicate(
-        text=text,
-        voice=EDGE_TTS_VOICE,
-        rate=settings["rate"],
-        volume=settings["volume"],
-    )
+    communicate = edge_tts.Communicate(text=text, **edge_kwargs(tone, language or text_language(text)))
 
     # Save to temp file then play (more stable than streaming)
     with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as f:
@@ -122,11 +126,13 @@ def speak(text: str, tone: str = "normal") -> None:
 
     Prefers edge-tts (needs network); falls back to pyttsx3 (local offline) on failure.
     If both are unavailable, prints text and logs a warning.
+    The voice follows the language of *text* (see voice/profiles.py).
     """
     if not text:
         return
 
-    logger.info("[TTS] Speaking [%s]: %s", tone, text)
+    language = text_language(text)
+    logger.info("[TTS] Speaking [%s/%s]: %s", tone, language, text)
     print(f"  🔊 TTS [{tone}]: 「{text}」")
 
     # Try edge-tts
@@ -141,13 +147,13 @@ def speak(text: str, tone: str = "normal") -> None:
                 import concurrent.futures
                 with concurrent.futures.ThreadPoolExecutor() as pool:
                     future = pool.submit(
-                        asyncio.run, _speak_edge_async(text, tone)
+                        asyncio.run, _speak_edge_async(text, tone, language)
                     )
                     future.result(timeout=15)
             else:
-                loop.run_until_complete(_speak_edge_async(text, tone))
+                loop.run_until_complete(_speak_edge_async(text, tone, language))
         except RuntimeError:
-            asyncio.run(_speak_edge_async(text, tone))
+            asyncio.run(_speak_edge_async(text, tone, language))
         return
 
     except ImportError:

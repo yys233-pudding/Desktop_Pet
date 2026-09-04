@@ -1,31 +1,37 @@
-# PC 控制台 — 架构与 API 契约（v1.0）
+# PC Console — Architecture and API Contract (v1.0)
 
-> 本文件是控制台开发的**唯一契约基准**。后端路由、前端页面、集成挂钩都以此为准。
-> 对应《PC控制台功能清单.docx》批次 0–3 中 LLM 组负责的全部条目。
+> This file is the **single contract baseline** for the console: backend routes, the
+> front-end page and the integration hooks all follow it. It covers every item of
+> batches 0–3 of the console feature list that the LLM team owns.
 
-## 1. 架构与文件职责
+## 1. Architecture and file responsibilities
 
 ```
-浏览器 http://<PC_IP>:8001/app
-        │  (2s 轮询 GET；POST 带 X-Pet-Secret)
+Browser http://<PC_IP>:8001/app
+        │  (2 s polling GET; POST carries X-Pet-Secret)
         ▼
-pc/server.py          既有 FastAPI 主服务（8001）。include console 路由；
-                      在融合/决策/聊天路径上调用 console_state 挂钩与门控
-pc/console.py         APIRouter：全部 /app/* 端点（本文件 §3）
-                      ⚠ 禁止在模块顶层 import pc.server（循环导入）；
-                      handler 内部 `from pc import server as srv` 延迟导入
-pc/console_state.py   状态与策略层：设置持久化 / 决策环形缓冲 / 冷却 / DND /
-                      人格预设 / 情绪与使用历史 JSONL / LLM 指标 / 日志缓冲。
-                      不 import 任何 pc.* 模块（依赖方向：server、console → console_state）
-pc/static/console.html 单文件深色仪表盘（无外部 CDN，全部内联）
-data/                 运行时数据目录（gitignore）：settings.json、decisions.jsonl、
-                      emotion_history.jsonl、usage_history.jsonl
+pc/server.py          Existing FastAPI main service (8001). Includes the console
+                      router; calls console_state hooks and gates on the
+                      fusion / decision / chat paths
+pc/console.py         APIRouter: all /app/* endpoints (§3 of this file)
+                      ⚠ Never `import pc.server` at module top level (circular
+                      import); handlers import lazily: `from pc import server as srv`
+pc/console_state.py   State and policy layer: settings persistence / decision ring
+                      buffer / cooldown / DND / persona presets / emotion & usage
+                      history JSONL / LLM metrics / log buffer.
+                      Imports no pc.* module (dependency direction:
+                      server, console → console_state)
+pc/static/console.html Single-file dark dashboard (no external CDN, everything inline)
+data/                 Runtime data directory (gitignored): settings.json,
+                      decisions.jsonl, emotion_history.jsonl, usage_history.jsonl
 ```
 
-认证沿用既有中间件：**GET 一律豁免（只读演示）；POST 必须带 `X-Pet-Secret`**。
-页面首次 POST 收到 401 时弹窗输入密钥，存 localStorage（键名 `pet_secret`），后续 POST 自动附带。
+Authentication reuses the existing middleware: **GET is always exempt (read-only
+demo); POST must carry `X-Pet-Secret`**. When the page's first POST gets a 401 it
+prompts for the secret once, stores it in localStorage (key `pet_secret`) and
+attaches it to every later POST.
 
-## 2. Settings 结构（data/settings.json）
+## 2. Settings structure (data/settings.json)
 
 ```json
 {
@@ -40,45 +46,85 @@ data/                 运行时数据目录（gitignore）：settings.json、dec
 }
 ```
 
-校验规则（`console_state.update_settings` 内实现）：
-- 三开关强制 bool；
-- `sit_thresholds_min` 各值 clamp 到 5–240 且吸附到 5 的倍数（对应 `_decision_signature` 300s 分桶），升序排序后依次赋给 gentle/firm/urgent；
-- `reminder_cooldown_min` clamp 0–120；
-- `dnd.start/end` 必须 `HH:MM`；`until_ts` 为 epoch 秒；
-- `persona.preset` ∈ {gentle, coach, buddy}；`pet_name` ≤ 20 字符；
-- `tts.rate` 为空或匹配 `^[+-]\d{1,3}%$`（edge-tts 格式），`tts.voice` ≤ 60 字符。
+Validation rules (implemented in `console_state.update_settings`):
+- the three switches are coerced to bool;
+- each `sit_thresholds_min` value is clamped to 5–240 and snapped to a multiple of 5
+  (matching the 300 s buckets of `_decision_signature`), then sorted ascending and
+  assigned to gentle/firm/urgent in that order;
+- `reminder_cooldown_min` is clamped to 0–120;
+- `dnd.start/end` must be `HH:MM`; `until_ts` is epoch seconds;
+- `persona.preset` ∈ {gentle, coach, buddy}; `pet_name` ≤ 20 characters;
+- `tts.rate` is empty or matches `^[+-]\d{1,3}%$` (edge-tts format); `tts.voice` ≤ 60 characters.
 
-**门控语义**（B1/C2，服务器端真实拦截）：
-- `move_enabled=false` → 移动工具（move_*/turn_*）与 `/app/control` 的移动动作返回被拦截；`stop`、`emergency_stop` **永远放行**；
-- `camera_enabled=false` → `_build_fusion_state` 中 emotion 固定为 `{"emotion":"neutral","confidence":0,"face_detected":false}`（不把摄像头数据交给 LLM）；
-- `voice_enabled=false` → `/voice`、`/transcribe`、`/app/say` 返回 403 `voice disabled`；`_play_action_on_pi` 直接跳过；
-- DND 生效（`until_ts` 未来 或 `scheduled` 且当前时间在窗口内，窗口可跨午夜）→ **传感器路径跳过 LLM 决策**（除非 `edge_danger=true`，紧急路径永远放行）。用户主动操作（文字聊天、遥控、替它说话）不受 DND 影响。
+**Gate semantics** (B1/C2, enforced server-side):
+- `move_enabled=false` → movement tools (move_*/turn_*) and movement actions on
+  `/app/control` are rejected; `stop` and `emergency_stop` are **always allowed**;
+- `camera_enabled=false` → `_build_fusion_state` pins emotion to
+  `{"emotion":"neutral","confidence":0,"face_detected":false}` (no camera data
+  reaches the LLM);
+- `voice_enabled=false` → `/voice`, `/transcribe` and `/app/say` return 403
+  `voice disabled`; `_play_action_on_pi` is skipped;
+- DND active (`until_ts` in the future, or `scheduled` and the current time inside
+  the window, which may cross midnight) → **the sensor path skips the LLM decision**
+  (unless `edge_danger=true`; the emergency path is always allowed). User-initiated
+  actions (text chat, remote control, read-aloud) are not affected by DND.
+- While an LLM sequence is active, sensor decisions and ordinary `/voice`
+  requests are paused with HTTP 423. `/transcribe` remains available so a spoken
+  stop can still reach `/voice`; explicit stop/emergency-stop speech aborts the
+  sequence without another LLM round trip.
 
-## 3. /app/* 端点契约（全部由 pc/console.py 提供）
+## 3. /app/* endpoint contract (all served by pc/console.py)
 
-| 方法 | 路径 | 认证 | 说明 |
+| Method | Path | Auth | Description |
 |---|---|---|---|
-| GET | `/app` | 无 | 返回 `pc/static/console.html`（text/html） |
-| GET | `/app/state` | 无 | 状态总览（A1），见下 |
-| GET | `/app/settings` | 无 | `{"settings": {...}, "personas": {"gentle": {"label": "温柔陪伴"}, ...}, "dnd_active": bool}` |
-| POST | `/app/settings` | 密钥 | body=settings 的**部分补丁**（深合并）。特殊键 `{"dnd_snooze_min": 60}` 表示"勿扰 N 分钟"（设 until_ts=now+N*60；传 0 取消）。返回 `{"code":200,"settings":{...}}`；非法值 400 |
-| GET | `/app/decisions?limit=50` | 无 | `{"decisions":[记录,...]}` 新的在前 |
-| GET | `/app/chat` | 无 | `{"history":[{"role","content",...},...]}`（读 server._chat_history） |
-| POST | `/app/chat/clear` | 密钥 | 清空历史+文件，`{"code":200}` |
-| POST | `/app/say` | 密钥 | `{"text": "...", "tone": "friendly"}` 或 `{"preset": "sit_60"}`（preset 用 tools 的 12 个 key，文本取 `_VOICE_TEXT`/动态久坐文本）。voice 门控生效。转发 Pi `/speak`（附 settings.tts 的 voice/rate，非空才带）。返回 `{"code":200,"msg":"ok"}` 或 502/403 |
-| POST | `/app/control` | 密钥 | `{"action":"forward"\|"backward"\|"left"\|"right"\|"stop"\|"emergency_stop", "duration":2.0, "speed":0.5}`。移动受 move 门控；stop/emergency_stop 永远放行。转发 Pi `/move` 或 `/stop`。另支持 B4 表情：`{"action":"expression","type":"happy"\|"sad"\|"angry"\|"neutral"\|"tired"\|"warning"}` → 转发 Pi `/set_expression`（不受 move 门控）。记录一条 `source="manual"` 决策（tool=手动动作） |
-| POST | `/app/simulate` | 密钥 | E1 模拟注入，见下 |
-| GET | `/app/emotion/history?hours=24` | 无 | `{"points":[{"ts","emotion","confidence","face_detected"},...]}`（≤2000 点） |
-| GET | `/app/usage` | 无 | `{"per_app": {"VSCode": 分钟,...}, "timeline":[{"ts","app","continuous_s","today_total_s"},...], "today_total_min": 数}` |
-| GET | `/app/metrics` | 无 | F1：`{"calls","failures","avg_latency_ms","prompt_tokens","completion_tokens","by_kind":{...},"last_error","last_ok_ts"}` |
-| GET | `/app/effect` | 无 | D2：`{"total","responded","rate","window_min":5,"events":[{"ts","key","responded","response_type","elapsed_s"},...]}` |
-| GET | `/app/logs?limit=200` | 无 | `{"lines":["10:00:01 INFO ...",...]}` 旧→新 |
-| POST | `/app/health/run` | 密钥 | A6：`{"checks":[{"name":"pi","ok":true,"detail":"...","latency_ms":12},...]}`，检查项：`pi`（GET PI_BASE/ 超时3s）、`llm`（最小 invoke 超时10s）、`tts`（edge-tts/pyttsx3 可导入）、`env`（OPENAI_API_KEY/OPENAI_BASE_URL/PET_SECRET 非默认/PI_BASE_URL 检查） |
-| POST | `/app/report` | 密钥 | D3：`{"period":"today"\|"week"}` → 用使用/情绪/决策统计喂 LLM，以当前人格口吻生成中文总结 `{"code":200,"report":"..."}`（在 `srv._agent_lock` 内 to_thread 调用，超时 30s） |
-| GET | `/app/export/{kind}` | 无 | D4：`kind ∈ decisions\|emotion\|usage\|chat`，返回 `text/csv`（UTF-8 BOM，Excel 友好），`Content-Disposition: attachment` |
-| POST | `/voice` | 密钥 | （既有端点）B6 文字聊天直接用它 |
+| GET | `/app` | none | Returns `pc/static/console.html` (text/html) |
+| GET | `/app/state` | none | Status overview (A1), see below |
+| GET | `/app/settings` | none | `{"settings": {...}, "personas": {"gentle": {"label": "Gentle Companion"}, "coach": {"label": "Strict Coach"}, "buddy": {"label": "Sassy Buddy"}}, "dnd_active": bool}` |
+| POST | `/app/settings` | secret | body = a **partial patch** of settings (deep merge). Special key `{"dnd_snooze_min": 60}` means "do not disturb for N minutes" (sets until_ts=now+N*60; 0 cancels). Returns `{"code":200,"settings":{...}}`; invalid values → 400 |
+| GET | `/app/decisions?limit=50` | none | `{"decisions":[record,...]}`, newest first |
+| GET | `/app/chat` | none | `{"history":[{"role","content",...},...]}` (reads server._chat_history) |
+| POST | `/app/chat/clear` | secret | Clears history and file, `{"code":200}` |
+| POST | `/app/say` | secret | `{"text": "...", "tone": "friendly"}` or `{"preset": "sit_60"}` (preset is one of the 12 play_voice keys; text comes from `_VOICE_TEXT` or the dynamic sitting text). Voice gate applies. Forwards to Pi `/speak` (attaches settings.tts voice/rate only when non-empty; a preset also sends `voice_key` so the Pi can play its pre-rendered clip when text, tone and profile match — see scripts/build_voice_library.py; free text sends no key. No `language` is sent either, so the Pi reads it off the text). Returns `{"code":200,"msg":"ok"}` or 502/403 |
+| POST | `/app/control` | secret | `{"action":"forward"\|"backward"\|"left"\|"right"\|"stop"\|"emergency_stop", "duration":2.0, "speed":0.5}`. Movement obeys the move gate; stop/emergency_stop are always allowed. Forwards to Pi `/move` or `/stop`. Also supports B4 expressions: `{"action":"expression","type":"happy"\|"sad"\|"angry"\|"neutral"\|"tired"\|"warning"}` → forwards to Pi `/set_expression` (not subject to the move gate). Records one `source="manual"` decision (tool = the manual action) |
+| POST | `/app/sequence/abort` | secret | Aborts the active multi-step sequence and sends an emergency stop to the Pi. Returns the latest sequence snapshot. |
+| POST | `/app/simulate` | secret | E1 simulated injection, see below |
+| GET | `/app/emotion/history?hours=24` | none | `{"points":[{"ts","emotion","confidence","face_detected"},...]}` (≤ 2000 points) |
+| GET | `/app/usage` | none | `{"per_app": {"VSCode": minutes,...}, "timeline":[{"ts","app","continuous_s","today_total_s"},...], "today_total_min": number}` |
+| GET | `/app/metrics` | none | F1: `{"calls","failures","avg_latency_ms","prompt_tokens","completion_tokens","by_kind":{...},"last_error","last_ok_ts"}` |
+| GET | `/app/effect` | none | D2: `{"total","responded","rate","window_min":5,"events":[{"ts","key","responded","response_type","elapsed_s"},...]}` |
+| GET | `/app/logs?limit=200` | none | `{"lines":["10:00:01 INFO ...",...]}`, oldest → newest |
+| POST | `/app/health/run` | secret | A6: `{"checks":[{"name":"pi","ok":true,"detail":"...","latency_ms":12},...]}`. Checks: `pi` (GET PI_BASE/ with 3 s timeout), `llm` (minimal invoke, 10 s timeout), `tts` (edge-tts/pyttsx3 importable), `env` (OPENAI_API_KEY / OPENAI_BASE_URL / PET_SECRET not default / PI_BASE_URL) |
+| POST | `/app/report` | secret | D3: `{"period":"today"\|"week"}` → feeds usage/emotion/decision statistics to the LLM and generates an English summary in the current persona's voice, `{"code":200,"report":"..."}` (runs inside `srv._agent_lock` via to_thread, 30 s timeout) |
+| GET | `/app/export/{kind}` | none | D4: `kind ∈ decisions\|emotion\|usage\|chat`, returns `text/csv` (UTF-8 BOM, Excel-friendly), `Content-Disposition: attachment` |
+| POST | `/voice` | secret | (existing endpoint) B6 text chat uses it directly. Body `{"text": "...", "language": "en"\|"zh"}`; `language` is optional (what `/transcribe` recognised — any other value is ignored) and reaches the chat prompt. Returns `{"code":200,"msg","speak_text","dialogue_ended","language","tts":{...},"action":{...}}`, plus `"voice_key"` when the action is `play_voice` with a non-empty message. The response's `language` is that of `speak_text` itself, not of the request |
+| POST | `/transcribe` | secret | (existing endpoint) the Pi's audio → text. Body `{"audio": "<base64 WAV>", "sample_rate": 16000}`. Returns `{"code":200,"text","language","confidence":{"no_speech_prob","avg_logprob","compression_ratio"},"rejected"}`. `rejected` is `null`, `"no_speech"` or `"low_confidence"`; whenever it is non-null `text` is `""`, so a hallucinated transcription never reaches the LLM. `language` may be `null` when detection failed. Voice gate applies |
 
-### GET /app/state 响应
+That is 18 routes under `/app/*` plus the reused `POST /voice` and its
+recognition counterpart `POST /transcribe`.
+
+### Language (en / zh)
+
+One language travels the whole voice path, and each hop derives it again
+instead of trusting the previous one:
+
+1. **Recognition** — `/transcribe` detects the clip's language among
+   `STT_LANGUAGES` (en/zh) and returns it, together with the confidence scores
+   that decide `rejected`.
+2. **Reply** — the Pi passes that language to `/voice`, which adds it to the
+   chat prompt ("the current message was recognised as Chinese; reply in
+   Chinese"). The response's `language` is read off `speak_text`, because the
+   model is asked to comply but never trusted to have done so.
+3. **Speech** — the Pi forwards that language to its own `/speak`, which picks
+   the profile's voice for it (`edge_voice` / `edge_voice_zh`); a
+   console-selected voice that cannot pronounce the language is ignored rather
+   than left to mangle it. A request without `language` falls back to the
+   language of the text, so older builds keep working.
+
+The wake word follows the same idea: `VOICE_WAKE_PREFIX` holds comma-separated
+aliases (`Pip,皮普`), any of which opens a dialogue, and the Pi speaks its own
+canned lines ("Yes?" / "嗯？") in the language it heard last.
+
+### GET /app/state response
 
 ```json
 {
@@ -86,18 +132,21 @@ data/                 运行时数据目录（gitignore）：settings.json、dec
   "pi_online": true,  "pi_age_s": 2.1,
   "pc_online": true,  "pc_age_s": 4.0,
   "llm": {"ok": true, "last_ok_ts": 1755671990.0, "last_error": null},
-  "fusion": { ...与喂给 LLM 的融合状态同构，可为 null... },
+  "fusion": { ...same shape as the fused state fed to the LLM, may be null... },
   "gates": {"move": true, "camera": true, "voice": true},
   "dnd_active": false,
-  "settings": { ...完整 settings... }
+  "settings": { ...full settings... },
+  "sequence": {"active": false, "sequence": null}
 }
 ```
 
-`pi_online` = 最近一次 `/pi/upload` 距今 < 15s；`pc_online` = 最近一次 `/pc/upload` 距今 < 30s（server 需记录 `_pi_last_ts/_pc_last_ts`）。`llm` 来自 metrics。
+`pi_online` = last `/pi/upload` less than 15 s ago; `pc_online` = last `/pc/upload`
+less than 30 s ago (the server records `_pi_last_ts/_pc_last_ts`). `llm` comes from
+the metrics.
 
-### POST /app/simulate（E1）
+### POST /app/simulate (E1)
 
-请求（全部可选，缺省用安静默认值）：
+Request (all fields optional; quiet defaults otherwise):
 ```json
 {
   "emotion": "sad", "confidence": 0.9, "face_detected": true,
@@ -106,14 +155,17 @@ data/                 运行时数据目录（gitignore）：settings.json、dec
   "user_speaking": false
 }
 ```
-行为：构造合法 PiData/PCData 写入 `srv._pi_state/_pc_state`，**将 `srv._last_signature` 置 None**（强制触发），调用 `await srv._handle_fusion(source="simulate")`，透传其返回（含 `fusion_state` 与 `action`）。决策记录 `source="simulate"`。
+Behaviour: builds valid PiData/PCData into `srv._pi_state/_pc_state`, **sets
+`srv._last_signature` to None** (forces a decision), calls
+`await srv._handle_fusion(source="simulate")` and passes its response through
+(including `fusion_state` and `action`). The decision record has `source="simulate"`.
 
-### 决策记录结构（环形缓冲 50 条 + decisions.jsonl 全量）
+### Decision record structure (ring buffer of 50 + full decisions.jsonl)
 
 ```json
 {
   "id": 17, "ts": 1755672000.0,
-  "source": "sensor" | "chat" | "simulate" | "manual",
+  "source": "sensor" | "chat" | "simulate" | "manual" | "chat_sequence",
   "trigger": "emotion=sad(0.90) app=YouTube sit=65min",
   "tool": "play_voice", "args": {"message": "sit_60"},
   "result": "You've been sitting for an hour...",
@@ -124,40 +176,66 @@ data/                 运行时数据目录（gitignore）：settings.json、dec
   "note": ""
 }
 ```
-`path` 是 E2 状态机可视化的数据源（llm 节点与工具节点交替出现的实际执行路径）。
-被冷却拦截的提醒也记录，`suppressed=true`、`suppress_reason="cooldown sit_60 (412s left)"`，且**不播报**。
-`source="chat"` 时 `trigger` 为 `用户说: "..."`。
+`path` is the data source for the E2 state-machine view (the executed node
+sequence, llm nodes alternating with tool nodes).
+Reminders blocked by the cooldown are still recorded with `suppressed=true`,
+`suppress_reason="cooldown sit_60 (412s left)"`, and are **not spoken**.
+For `source="chat"`, `trigger` is `User said: "..."`.
 
-## 4. console_state 公共 API（已实现，勿改签名）
+## 4. console_state public API (implemented; do not change signatures)
 
-见 `pc/console_state.py` 模块 docstring 与各函数 docstring。集成方需要用到的：
+See the module docstring and function docstrings in `pc/console_state.py`. What
+integrators need:
 
-- 设置/门控：`get_settings()` `update_settings(patch)` `dnd_snooze(minutes)`
+- Settings / gates: `get_settings()` `update_settings(patch)` `dnd_snooze(minutes)`
   `is_move_enabled()` `is_camera_enabled()` `is_voice_enabled()` `is_dnd_active()`
-  `on_settings_change(cb)`（server 注册：设置变更 → `_last_signature=None`）
-- 人格/阈值→prompt：`get_prompt_vars()` 返回
-  `{pet_name, persona_label, persona_style, t_gentle_min/s, t_firm_min/s, t_urgent_min/s}`；
-  `sit_voice_text(key)` 给 `play_voice` 的 sit_30/60/90 生成与当前阈值一致的播报文本
-- 决策：`record_decision(source, fusion, action, latency_ms, note, suppressed, suppress_reason)`
-  `get_decisions(limit)`；提醒冷却+效果登记一体：`gate_reminder(action, usage)` → `(allowed, reason)`
-  （**仅 sensor/simulate 路径调用**；chat/manual 用户主动，不冷却）
-- 历史：`record_emotion(emotion_dict)`（pi upload 时调）`get_emotion_history(hours, max_points)`
-  `record_usage(usage_dict, per_app)`（pc upload 时调）`get_usage_today()` `observe_usage(usage_dict)`（D2 评估，pc upload 时调）`get_effect_stats()`
-- 指标：`record_llm_call(kind, latency_ms, ok, usage, error)`（agent.py 的 llm 节点内调，kind ∈ sensor/chat/report/health）`get_metrics()`
-- 日志：`install_log_buffer()`（server 启动时调一次）`get_logs(limit)`
-- 导出：`export_csv(kind)` → `(filename, csv_text)`，kind ∈ decisions/emotion/usage
+  `on_settings_change(cb)` (the server registers: settings change → `_last_signature=None`)
+- Persona / thresholds → prompt: `get_prompt_vars()` returns
+  `{pet_name, persona_label, persona_style, t_gentle_min/s, t_firm_min/s, t_urgent_min/s}`;
+  `sit_voice_text(key)` produces the sit_30/60/90 texts for `play_voice` consistent
+  with the current thresholds
+- Decisions: `record_decision(source, fusion, action, latency_ms, note, suppressed, suppress_reason)`
+  `get_decisions(limit)`; reminder cooldown + effect registration in one call:
+  `gate_reminder(action, usage)` → `(allowed, reason)`
+  (**sensor/simulate paths only**; chat/manual are user-initiated and never cooled down)
+- History: `record_emotion(emotion_dict)` (on Pi/vision upload) `get_emotion_history(hours, max_points)`
+  `record_usage(usage_dict, per_app)` (on PC upload) `get_usage_today()`
+  `observe_usage(usage_dict)` (D2 evaluation, on PC upload) `get_effect_stats()`
+- Metrics: `record_llm_call(kind, latency_ms, ok, usage, error)` (called inside the
+  agent's llm node; kind ∈ sensor/chat/report/health) `get_metrics()`
+- Logs: `install_log_buffer()` (once at server startup) `get_logs(limit)`
+- Export: `export_csv(kind)` → `(filename, csv_text)`, kind ∈ decisions/emotion/usage
 
-## 5. 前端页面要求（pc/static/console.html）
+## 5. Front-end requirements (pc/static/console.html)
 
-- 单文件、无外部请求（CSS/JS/图标全内联；图表手写 SVG）；深色仪表盘风格，适合投屏；中文 UI。
-- 顶栏：宠物名 + Pi/PC/LLM 三颗在线指示灯 + DND 徽标 + 密钥状态。
-- Tab：**总览**(A1 状态卡片+最近决策) / **决策流水**(A2，含 suppressed 灰显) / **聊天**(B6 发送框+A3 历史/清空/导出) / **控制**(B2 大红急停、B3 方向盘+速度滑块、B4 六表情按钮、B5 文本朗读+12 预设快捷键) / **设置**(B1 三开关、C1 阈值滑块+冷却、C2 勿扰时段+勿扰1小时、C3 人格单选+宠物名、B8 音色/语速) / **数据**(D1 使用图表、A5 情绪曲线、D2 响应率、F1 指标、D3 生成日报/周报按钮+朗读、D4 导出) / **演示**(E1 注入面板、E3 一键演示脚本、E2 状态机图) / **系统**(A6 一键自检、A7 日志)。
-- 轮询：可见 Tab 相关接口 2s（state/decisions），数据图表 10s，日志 5s；页面隐藏时暂停。
-- E2：SVG 画 START→llm⇄tools→END 拓扑，取最新决策的 `path` 高亮实际路径与工具名。
-- E3 一键演示：JS 顺序执行 打招呼(/app/say preset=welcome) → 久坐(/app/simulate continuous_minutes=95) → 情绪安抚(/app/simulate emotion=sad) → 紧急停止(/app/simulate edge_danger=true)，步骤间等上一步返回+2s，进度可视。
-- 所有 POST 失败弹 toast；401 触发密钥弹窗。
+- Single file, no external requests (CSS/JS/icons inline; charts are hand-written
+  SVG); dark dashboard style suited to projection; English UI.
+- Top bar: pet name + Pi/PC/LLM online indicators + DND badge + secret status.
+- Six pages (the shipped layout; the original plan's eight tabs were merged into the
+  diary home page): **Diary** (home: the decision stream as a first-person diary with
+  the raw tool call as a footnote, suppressed entries greyed out — A1/A2; the sitting
+  ring; text chat sharing memory with voice chat plus history/clear/export — B6/A3; the
+  three privacy switches — B1; read-aloud with the 12 presets — B5) / **Data** (D1
+  usage charts, A5 emotion curve, D2 response rate, F1 metrics, D3 daily/weekly report
+  + read-aloud, D4 export) / **Remote** (B2 emergency stop, B3 D-pad + speed/duration,
+  B4 six expression buttons, read-aloud box) / **Settings** (C1 threshold sliders +
+  cooldown, C2 DND window + snooze one hour, C3 persona + pet name, B8 voice/rate) /
+  **Demo** (E1 injection panel with four scenes, E3 one-click demo script, E2
+  state-machine view) / **System** (A6 health check, A7 logs).
+- Polling: endpoints of the visible tab every 2 s (state/decisions), data charts every
+  10 s, logs every 5 s; paused while the page is hidden.
+- E2: draw the START→llm⇄tools→END topology in SVG and highlight the actual path
+  and tool names from the latest decision's `path`.
+- E3 one-click demo: JS runs greeting (/app/say preset=welcome) → long sitting
+  (/app/simulate continuous_minutes=95) → comfort (/app/simulate emotion=sad) →
+  emergency stop (/app/simulate edge_danger=true), waiting for each response plus
+  2 s between steps, with visible progress.
+- Every failed POST shows a toast; a 401 opens the secret dialog.
 
-## 6. 明确不做 / 延后
+## 6. Explicitly out of scope / deferred
 
-- A4 相机预览（等 Vision 组 JPEG 接口）、B7 区域限位（批次3有余力）、F2 原生壳、C4 应用分类、WebSocket、数据库、账号系统。
-- 隐私：数据仅存本地 `data/`；导出必须用户手动点击；页面页脚注明。
+- A4 camera preview (waits for the Vision team's JPEG endpoint), B7 soft movement
+  boundary (batch 3 if time allows), F2 native shell, C4 app categories, WebSockets,
+  a database, user accounts.
+- Privacy: data stays in the local `data/` directory; exports require a manual click;
+  the page footer says so.
