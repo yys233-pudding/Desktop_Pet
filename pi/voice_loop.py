@@ -56,6 +56,10 @@ SERVICE_RETRY_INTERVAL = float(os.getenv("SERVICE_RETRY_INTERVAL", "5.0"))
 DEBUG_MODE = os.getenv("DEBUG_MODE", "0") == "1"  # Set DEBUG_MODE=1 to save audio
 DEBUG_DIR = "/tmp/pet_pi_audio_debug"  # Save location
 VOICE_INPUT_DEVICE = os.getenv("VOICE_INPUT_DEVICE", "").strip()
+if VOICE_INPUT_DEVICE == "" or VOICE_INPUT_DEVICE.lower() in ("default", "none"):
+    VOICE_INPUT_DEVICE = None
+elif VOICE_INPUT_DEVICE.lstrip('-').isdigit():
+    VOICE_INPUT_DEVICE = int(VOICE_INPUT_DEVICE)
 
 # Pause recording during TTS playback to prevent echo
 _tts_playing = threading.Event()
