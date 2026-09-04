@@ -160,7 +160,7 @@ def set_expression(type: ExpressionName) -> str:
 
 
 @tool
-def move_forward(duration: float = 2.0, speed: float = 0.8) -> str:
+def move_forward(duration: float = 3.0, speed: float = 1.0) -> str:
     """Move the robot forward on the desk.
 
     WHEN TO USE:
@@ -168,8 +168,8 @@ def move_forward(duration: float = 2.0, speed: float = 0.8) -> str:
     - Voice command explicitly requests forward movement.
 
     PARAMETERS:
-    - duration: how long to move, in seconds. Default 2.0.
-    - speed: movement speed, 0.0 (slowest) to 1.0 (fastest). Default 0.8.
+    - duration: how long to move, in seconds. Default 3.0.
+    - speed: movement speed, 0.0 (slowest) to 1.0 (fastest). Default 1.0.
     """
     if not console_state.is_move_enabled():
         return "FAILED: movement disabled by privacy switch"
@@ -179,7 +179,7 @@ def move_forward(duration: float = 2.0, speed: float = 0.8) -> str:
 
 
 @tool
-def move_backward(duration: float = 2.0, speed: float = 0.8) -> str:
+def move_backward(duration: float = 3.0, speed: float = 1.0) -> str:
     """Move the robot backward on the desk.
 
     WHEN TO USE:
@@ -187,8 +187,8 @@ def move_backward(duration: float = 2.0, speed: float = 0.8) -> str:
     - Voice command explicitly requests backward movement.
 
     PARAMETERS:
-    - duration: how long to move, in seconds. Default 2.0.
-    - speed: movement speed, 0.0 (slowest) to 1.0 (fastest). Default 0.8.
+    - duration: how long to move, in seconds. Default 3.0.
+    - speed: movement speed, 0.0 (slowest) to 1.0 (fastest). Default 1.0.
     """
     if not console_state.is_move_enabled():
         return "FAILED: movement disabled by privacy switch"
@@ -198,7 +198,7 @@ def move_backward(duration: float = 2.0, speed: float = 0.8) -> str:
 
 
 @tool
-def turn_left(duration: float = 1.0, speed: float = 0.8) -> str:
+def turn_left(duration: float = 4.0, speed: float = 1.0) -> str:
     """Turn the robot left (rotate counterclockwise).
 
     WHEN TO USE:
@@ -206,8 +206,8 @@ def turn_left(duration: float = 1.0, speed: float = 0.8) -> str:
     - Voice command explicitly requests left turn.
 
     PARAMETERS:
-    - duration: how long to turn, in seconds. Default 1.0.
-    - speed: turn speed, 0.0 (slowest) to 1.0 (fastest). Default 0.8.
+    - duration: how long to turn, in seconds. Default 4.0.
+    - speed: turn speed, 0.0 (slowest) to 1.0 (fastest). Default 1.0.
     """
     if not console_state.is_move_enabled():
         return "FAILED: movement disabled by privacy switch"
@@ -217,7 +217,7 @@ def turn_left(duration: float = 1.0, speed: float = 0.8) -> str:
 
 
 @tool
-def turn_right(duration: float = 1.0, speed: float = 0.8) -> str:
+def turn_right(duration: float = 4.0, speed: float = 1.0) -> str:
     """Turn the robot right (rotate clockwise).
 
     WHEN TO USE:
@@ -225,8 +225,8 @@ def turn_right(duration: float = 1.0, speed: float = 0.8) -> str:
     - Voice command explicitly requests right turn.
 
     PARAMETERS:
-    - duration: how long to turn, in seconds. Default 1.0.
-    - speed: turn speed, 0.0 (slowest) to 1.0 (fastest). Default 0.8.
+    - duration: how long to turn, in seconds. Default 4.0.
+    - speed: turn speed, 0.0 (slowest) to 1.0 (fastest). Default 1.0.
     """
     if not console_state.is_move_enabled():
         return "FAILED: movement disabled by privacy switch"
@@ -238,8 +238,8 @@ def turn_right(duration: float = 1.0, speed: float = 0.8) -> str:
 @tool
 def turn_around(
     direction: Literal["left", "right"] = "left",
-    duration: float = 2.0,
-    speed: float = 0.5,
+    duration: float = 6.0,
+    speed: float = 0.8,
 ) -> str:
     """Turn the robot around in place using the existing left/right motion API.
 
@@ -249,9 +249,9 @@ def turn_around(
 
     PARAMETERS:
     - direction: turn direction, either "left" or "right". Default "left".
-    - duration: how long to rotate, in seconds. Default 2.0. Without wheel
+    - duration: how long to rotate, in seconds. Default 6.0. Without wheel
       encoders this is time-based and must be calibrated on the real robot.
-    - speed: turn speed, 0.0 (slowest) to 1.0 (fastest). Default 0.5.
+    - speed: turn speed, 0.0 (slowest) to 1.0 (fastest). Default 0.8.
     """
     if not console_state.is_move_enabled():
         return "FAILED: movement disabled by privacy switch"

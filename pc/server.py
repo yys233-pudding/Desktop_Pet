@@ -936,4 +936,5 @@ if __name__ == "__main__":
     print("   Console:   http://0.0.0.0:8001/app")
     print("   Press Ctrl+C to stop")
     print("=" * 55)
-    uvicorn.run("pc.server:app", host="0.0.0.0", port=8001, reload=False)
+    #uvicorn.run("pc.server:app", host="0.0.0.0", port=8001, reload=False)
+    uvicorn.run("pc.server:app", host="0.0.0.0", port=8001, reload=False, access_log=False)
