@@ -15,7 +15,7 @@ All tool definitions the LangGraph agent can call (LangChain ``@tool``).
 
 import os
 import sys
-from typing import Literal
+from typing import Any, Literal
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import requests
@@ -28,7 +28,11 @@ from pc import console_state
 
 load_dotenv()
 
-_PI_BASE = os.getenv("PI_BASE_URL", "http://10.21.31.23:8000")
+_PI_BASE = os.getenv("PI_BASE_URL", "").strip().rstrip("/")
+_TURN_90_SECONDS = max(
+    0.1, min(float(os.getenv("MOTION_TURN_90_SECONDS", "1.0")), 7.5)
+)
+_TURN_SPEED = 0.8
 
 
 def _clamp_move(duration: float, speed: float) -> tuple[float, float]:
@@ -38,26 +42,90 @@ def _clamp_move(duration: float, speed: float) -> tuple[float, float]:
     return duration, speed
 
 
-def _post(endpoint: str, payload: dict) -> tuple[bool, str]:
+def _response_body(response: Any) -> dict[str, Any]:
+    """Decode a Pi response without assuming that every error is JSON."""
+    try:
+        body = response.json()
+    except (AttributeError, TypeError, ValueError):
+        body = None
+    if isinstance(body, dict):
+        return body
+    return {"message": str(getattr(response, "text", ""))[:500]}
+
+
+def _post(endpoint: str, payload: dict) -> tuple[bool, dict[str, Any]]:
     """
     Send hardware command to Pi's pi_server (with auth header).
     Returns: (success: bool, message: str)
     """
+    if not _PI_BASE:
+        return False, {
+            "code": "pi_base_url_missing",
+            "message": "PI_BASE_URL is not configured in the repository-root .env",
+        }
+
     timeout = 30 if endpoint == "/speak" else 5
     try:
         resp = requests.post(
             f"{_PI_BASE}{endpoint}", json=payload,
             headers=get_secret_headers(), timeout=timeout,
         )
-        if resp.status_code == 200:
-            return True, "ok"
-        return False, f"HTTP {resp.status_code}: {resp.text[:200]}"
+        body = _response_body(resp)
+        body.setdefault("http_status", resp.status_code)
+        return resp.status_code == 200, body
     except requests.ConnectionError:
-        return False, f"Pi offline (cannot connect to {_PI_BASE}{endpoint})"
+        return False, {
+            "code": "pi_offline",
+            "message": f"Pi offline (cannot connect to {_PI_BASE}{endpoint})",
+        }
     except requests.Timeout:
-        return False, f"Pi timeout (>{timeout}s)"
+        return False, {"code": "pi_timeout", "message": f"Pi timeout (>{timeout}s)"}
     except requests.RequestException as e:
-        return False, str(e)
+        return False, {"code": "pi_request_failed", "message": str(e)}
+
+
+def _result_error(result: Any) -> str:
+    """Turn the Pi's structured error envelope into a concise tool error."""
+    if not isinstance(result, dict):
+        return str(result)
+    detail = result.get("detail")
+    if isinstance(detail, dict):
+        code = detail.get("code")
+        message = detail.get("message")
+        if code and message:
+            return f"{code}: {message}"
+        if message or code:
+            return str(message or code)
+    return str(
+        result.get("message")
+        or result.get("msg")
+        or result.get("code")
+        or result
+    )
+
+
+def _move_success(direction: str, requested_duration: float,
+                  requested_speed: float, result: Any) -> str:
+    """Report what the firmware accepted, including any safety-budget clamp."""
+    if not isinstance(result, dict) or "duration" not in result:
+        verb = {
+            "forward": "moving forward",
+            "backward": "moving backward",
+            "left": "turning left",
+            "right": "turning right",
+        }[direction]
+        return f"{verb} for {requested_duration}s"
+
+    duration = result.get("duration", requested_duration)
+    speed = result.get("speed", requested_speed)
+    remaining = result.get("remaining_after_move_seconds")
+    summary = (
+        f"movement accepted: direction={direction}, duration={duration}s, "
+        f"speed={speed}"
+    )
+    if remaining is not None:
+        summary += f", remaining_budget={remaining}s"
+    return summary
 
 
 # ── Voice Tools (PC only returns text, Pi plays TTS locally) ────────────────
@@ -158,8 +226,8 @@ def set_expression(type: ExpressionName) -> str:
     if type not in EXPRESSION_NAMES:
         allowed = ", ".join(sorted(EXPRESSION_NAMES))
         return f"FAILED: invalid expression '{type}', must be one of: {allowed}"
-    ok, msg = _post("/set_expression", {"type": type})
-    return f"expression set to {type}" if ok else f"FAILED: {msg}"
+    ok, result = _post("/set_expression", {"type": type})
+    return f"expression set to {type}" if ok else f"FAILED: {_result_error(result)}"
 
 
 @tool
@@ -177,8 +245,8 @@ def move_forward(duration: float = 2.0, speed: float = 0.8) -> str:
     if not console_state.is_move_enabled():
         return "FAILED: movement disabled by privacy switch"
     duration, speed = _clamp_move(duration, speed)
-    ok, msg = _post("/move", {"direction": "forward", "duration": duration, "speed": speed})
-    return f"moving forward for {duration}s" if ok else f"FAILED: {msg}"
+    ok, result = _post("/move", {"direction": "forward", "duration": duration, "speed": speed})
+    return _move_success("forward", duration, speed, result) if ok else f"FAILED: {_result_error(result)}"
 
 
 @tool
@@ -196,78 +264,87 @@ def move_backward(duration: float = 2.0, speed: float = 0.8) -> str:
     if not console_state.is_move_enabled():
         return "FAILED: movement disabled by privacy switch"
     duration, speed = _clamp_move(duration, speed)
-    ok, msg = _post("/move", {"direction": "backward", "duration": duration, "speed": speed})
-    return f"moving backward for {duration}s" if ok else f"FAILED: {msg}"
+    ok, result = _post("/move", {"direction": "backward", "duration": duration, "speed": speed})
+    return _move_success("backward", duration, speed, result) if ok else f"FAILED: {_result_error(result)}"
+
+
+def _turn(direction: Literal["left", "right"], quarter_turns: int) -> str:
+    duration = round(_TURN_90_SECONDS * quarter_turns, 3)
+    ok, result = _post(
+        "/move",
+        {
+            "direction": direction,
+            "duration": duration,
+            "speed": _TURN_SPEED,
+            "quarter_turns": quarter_turns,
+        },
+    )
+    return (
+        _move_success(direction, duration, _TURN_SPEED, result)
+        if ok
+        else f"FAILED: {_result_error(result)}"
+    )
 
 
 @tool
-def turn_left(duration: float = 1.0, speed: float = 0.8) -> str:
-    """Turn the robot left (rotate counterclockwise).
+def turn_left() -> str:
+    """Turn the robot left by one calibrated 90-degree quarter turn.
 
     WHEN TO USE:
     - User says "左转", "turn left", "go left".
     - Voice command explicitly requests left turn.
 
-    PARAMETERS:
-    - duration: how long to turn, in seconds. Default 1.0.
-    - speed: turn speed, 0.0 (slowest) to 1.0 (fastest). Default 0.8.
+    The calibrated duration comes from MOTION_TURN_90_SECONDS. No parameters.
     """
     if not console_state.is_move_enabled():
         return "FAILED: movement disabled by privacy switch"
-    duration, speed = _clamp_move(duration, speed)
-    ok, msg = _post("/move", {"direction": "left", "duration": duration, "speed": speed})
-    return f"turning left for {duration}s" if ok else f"FAILED: {msg}"
+    return _turn("left", 1)
 
 
 @tool
-def turn_right(duration: float = 1.0, speed: float = 0.8) -> str:
-    """Turn the robot right (rotate clockwise).
+def turn_right() -> str:
+    """Turn the robot right by one calibrated 90-degree quarter turn.
 
     WHEN TO USE:
     - User says "右转", "turn right", "go right".
     - Voice command explicitly requests right turn.
 
-    PARAMETERS:
-    - duration: how long to turn, in seconds. Default 1.0.
-    - speed: turn speed, 0.0 (slowest) to 1.0 (fastest). Default 0.8.
+    The calibrated duration comes from MOTION_TURN_90_SECONDS. No parameters.
     """
     if not console_state.is_move_enabled():
         return "FAILED: movement disabled by privacy switch"
-    duration, speed = _clamp_move(duration, speed)
-    ok, msg = _post("/move", {"direction": "right", "duration": duration, "speed": speed})
-    return f"turning right for {duration}s" if ok else f"FAILED: {msg}"
+    return _turn("right", 1)
 
 
 @tool
 def turn_around(
     direction: Literal["left", "right"] = "left",
-    duration: float = 2.0,
-    speed: float = 0.5,
 ) -> str:
-    """Turn the robot around in place using the existing left/right motion API.
+    """Turn 180 degrees in place using two calibrated quarter turns.
 
     WHEN TO USE:
-    - User says "转身", "转一圈", "原地转圈", "turn around", or "spin around".
+    - User says "转身", "掉头", or "turn around".
     - If the user does not specify clockwise/right, default to turning left.
 
     PARAMETERS:
     - direction: turn direction, either "left" or "right". Default "left".
-    - duration: how long to rotate, in seconds. Default 2.0. Without wheel
-      encoders this is time-based and must be calibrated on the real robot.
-    - speed: turn speed, 0.0 (slowest) to 1.0 (fastest). Default 0.5.
+    Duration is twice MOTION_TURN_90_SECONDS and speed is fixed at 0.8.
     """
     if not console_state.is_move_enabled():
         return "FAILED: movement disabled by privacy switch"
-    duration, speed = _clamp_move(duration, speed)
-    ok, msg = _post(
-        "/move",
-        {"direction": direction, "duration": duration, "speed": speed},
-    )
-    return (
-        f"turning around {direction} for {duration}s"
-        if ok
-        else f"FAILED: {msg}"
-    )
+    return _turn(direction, 2)
+
+
+@tool
+def spin(direction: Literal["left", "right"] = "left") -> str:
+    """Rotate one complete 360-degree circle in place.
+
+    Use for "转一圈", "原地转圈", "spin", or "full circle". Duration is four
+    times MOTION_TURN_90_SECONDS and speed is fixed at 0.8.
+    """
+    if not console_state.is_move_enabled():
+        return "FAILED: movement disabled by privacy switch"
+    return _turn(direction, 4)
 
 
 @tool
@@ -281,8 +358,8 @@ def stop_robot() -> str:
 
     PARAMETERS: none.
     """
-    ok, msg = _post("/stop", {})
-    return "stopped" if ok else f"FAILED: {msg}"
+    ok, result = _post("/stop", {})
+    return "stopped" if ok else f"FAILED: {_result_error(result)}"
 
 
 @tool
@@ -296,8 +373,8 @@ def emergency_stop() -> str:
 
     PARAMETERS: none.
     """
-    ok, msg = _post("/stop", {"emergency": True})
-    return "emergency stop executed" if ok else f"FAILED: {msg}"
+    ok, result = _post("/stop", {"emergency": True})
+    return "emergency stop executed" if ok else f"FAILED: {_result_error(result)}"
 
 
 @tool
@@ -317,8 +394,8 @@ def warn_user(level: str) -> str:
     allowed = {"low", "medium", "high"}
     if level not in allowed:
         return f"FAILED: invalid level '{level}', must be one of {allowed}"
-    ok, msg = _post("/warn", {"level": level})
-    return f"warning issued ({level})" if ok else f"FAILED: {msg}"
+    ok, result = _post("/warn", {"level": level})
+    return f"warning issued ({level})" if ok else f"FAILED: {_result_error(result)}"
 
 
 @tool
@@ -337,15 +414,52 @@ def comfort_user(emotion: str) -> str:
     allowed = {"sad", "stressed"}
     if emotion not in allowed:
         return f"FAILED: invalid emotion '{emotion}', must be one of {allowed}"
-    ok, msg = _post("/comfort", {"emotion": emotion})
-    return f"comforting user ({emotion})" if ok else f"FAILED: {msg}"
+    ok, result = _post("/comfort", {"emotion": emotion})
+    return f"comforting user ({emotion})" if ok else f"FAILED: {_result_error(result)}"
+
+
+# ── Multi-step behavior tool (chat path only) ──────────────────────────────
+
+@tool
+def execute_sequence(
+    actions: list[dict],
+    name: str = "",
+    pre_speak: str = "",
+    post_speak: str = "",
+) -> str:
+    """Run a validated list of physical/expression/voice actions in order.
+
+    Use for requests such as dance, patrol, celebrate, or a routine that needs
+    several actions. Each action is
+    {"tool": "<name>", "args": {...}, "on_error": "abort"|"continue"}.
+    This must be the only tool called for that user request. Edge danger and
+    manual emergency stop abort the sequence and stop the motors.
+    """
+    from pc.sequence import start_sequence
+
+    result = start_sequence({
+        "actions": actions,
+        "name": name,
+        "pre_speak": pre_speak,
+        "post_speak": post_speak,
+    })
+    if not result.get("accepted"):
+        return f"FAILED: {result.get('error', 'sequence rejected')}"
+    return f"sequence accepted: id={result['id']}, steps={result['steps']}"
 
 
 # ── Tool List (registered with Agent) ───────────────────────────────────────
 all_tools = [
     play_voice, robot_speak, noop,
     set_expression,
-    move_forward, move_backward, turn_left, turn_right, turn_around,
+    move_forward, move_backward, turn_left, turn_right, turn_around, spin,
     stop_robot, emergency_stop,
     warn_user, comfort_user,
+    execute_sequence,
 ]
+
+# Used by pc.sequence to dispatch already validated steps without another LLM
+# round trip. execute_sequence itself is deliberately excluded from nesting.
+_tools_by_name: dict[str, Any] = {
+    item.name: item for item in all_tools if item.name != "execute_sequence"
+}

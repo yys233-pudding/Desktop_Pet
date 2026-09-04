@@ -65,7 +65,7 @@ Sensor data (emotion / screen time / edge detection)
 |------|---------|
 | [pc/server.py](pc/server.py) | **FastAPI server (port 8001).** The central hub. Receives sensor data from Pi (`POST /pi/upload`) and screen usage from PC (`POST /pc/upload`), fuses them into a unified state, and triggers the LangGraph agent for decisions. Also exposes `POST /voice` for voice chat and `POST /transcribe` for STT (audio → text via Whisper). Loads/saves chat history to `chat_history.json`. |
 | [pc/agent.py](pc/agent.py) | **LangGraph agent definition.** Two agents built as explicit `StateGraph` state machines — an `llm` node ⇄ `tools` node loop with a conditional edge, no `create_react_agent` prebuilt wrapper: (1) `agent` for sensor-driven decisions (state → tool call), (2) `chat_agent` for voice conversations (with memory). Contains the System Prompt that defines decision priorities (emergency stop > long sitting > emotion response > noop). Includes retry + reflection logic: if a tool fails, injects failure context and lets LLM try a different approach. 30s timeout guard. |
-| [pc/tools.py](pc/tools.py) | **MCP tool definitions** using LangGraph `@tool` decorator. Defines all tools the LLM can call: `play_voice` (12 pre-made voice categories), `robot_speak` (custom TTS fallback), `noop`, `set_expression`, `move_forward/backward`, `turn_left/right`, `stop_robot`, `emergency_stop`, `warn_user`, `comfort_user`. Hardware tools POST to Pi's endpoints with auth headers. |
+| [pc/tools.py](pc/tools.py) | **MCP tool definitions** using LangGraph `@tool` decorator. Defines speech, expression, forward/backward movement, calibrated 90° turns, 180° turn-around, 360° spin, stop/emergency-stop, and a bounded multi-step sequence tool. Hardware tools POST to the Pi with auth headers and preserve its accepted duration and errors. |
 | [pc/console.py](pc/console.py) | **Web console API router** (`/app/*`): state, decisions, chat, settings, say, control, simulate, health, logs, report, export. |
 | [pc/console_state.py](pc/console_state.py) | **Console state & policy layer:** settings persistence, privacy gates, DND, personas, decision ring buffer, cooldown, effect tracking (D2), emotion/usage history, LLM metrics, log buffer. |
 | [pc/static/console.html](pc/static/console.html) | **Single-file dark dashboard UI.** |
@@ -87,7 +87,7 @@ Sensor data (emotion / screen time / edge detection)
 
 | File | Purpose |
 |------|---------|
-| [pi/server.py](pi/server.py) | **Pi hardware server (port 8000).** FastAPI app exposing endpoints: `/speak` (TTS via edge-tts + sox using the `TTS_PROFILE` voice recipe, fallback to espeak-ng; plays a pre-rendered clip from `pi/voices` when the request's `voice_key` matches — see `scripts/build_voice_library.py`), `/move`, `/stop`, `/set_expression`, `/warn`, `/comfort`. Motor/GPIO control is TODO (currently returns success stubs). |
+| [pi/server.py](pi/server.py) | **Pi hardware server (port 8000).** FastAPI app exposing `/speak`, `/move`, `/motion/status`, `/stop`, `/set_expression`, `/warn`, and `/comfort`. Motion commands use a persistent, ACK-verified USB serial link to the ESP32; calibrated turns update heading, while translation is limited by four boot-relative 10-second travel budgets. |
 | [pi/voice_loop.py](pi/voice_loop.py) | **Pi voice interaction loop.** Records audio via mic (VAD), resamples it to 16 kHz and high-passes it before uploading the WAV to PC `/transcribe` for Whisper STT, sends text plus its recognized language to PC `/voice` for LLM decision, plays the reply via Pi local `/speak` in the reply's own language. Bilingual throughout: the wake word has English and Chinese aliases and its own canned lines follow the language last heard. Handles echo cancellation (pauses recording during TTS playback). |
 | [pi/requirements.txt](pi/requirements.txt) | Pi-specific dependencies (fastapi, uvicorn, edge-tts, pyttsx3, etc.) |
 
@@ -158,8 +158,11 @@ The LLM outputs exactly one tool call per decision:
 | `robot_speak(text)` | Custom TTS sentence (fallback) | LLM team |
 | `noop()` | Do nothing | LLM team |
 | `set_expression(type)` | Change screen expression (happy/sad/angry/neutral/tired/warning) | Frontend team |
-| `move_forward/backward(duration, speed)` | Move robot | Motion team |
-| `turn_left/right(duration, speed)` | Turn robot | Motion team |
+| `move_forward/backward(duration, speed)` | Translate with bounded duration and speed | Motion team |
+| `turn_left/right()` | Calibrated 90° turn at speed 0.8 | Motion team |
+| `turn_around(direction)` | Calibrated 180° turn | Motion team |
+| `spin(direction)` | Calibrated 360° turn | Motion team |
+| `execute_sequence(plan)` | Run an interruptible, bounded multi-step behaviour | LLM + Motion teams |
 | `stop_robot()` | Stop movement | Motion team |
 | `emergency_stop()` | Emergency halt (edge danger) | Motion team |
 | `warn_user(level)` | Screen time warning (low/medium/high) | LLM team |
@@ -473,10 +476,31 @@ values and the three recommended profiles.
 
 ```bash
 # On Pi
-cd ~/pet_pi
-pip install -r pi/requirements.txt
+cd ~/Desktop_Pet
+source .venv/bin/activate
+python -m pip install -r pi/requirements.txt
+
+# Find the stable ESP32 USB path and put it in the repository-root .env:
+ls -l /dev/serial/by-id/
+# ESP32_SERIAL_PORT=/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0
+
 python pi/start.py
 ```
+
+`pi/server.py` keeps that serial port open and uses the firmware's `V1`
+request/ACK protocol. Set `MOTION_TURN_90_SECONDS` in `.env` to the measured
+time for a 90° turn at speed 0.8 (start with `1.0`). Left/right mean 90°,
+turn-around means 180°, and spin means 360°. Rotations update heading but do
+not consume the four 10-second translation budgets. Check the live heading,
+active motion and budgets without moving the robot:
+
+```bash
+curl http://127.0.0.1:8000/motion/status
+```
+
+Because this protocol is implemented on both sides, pull the Python changes on
+the Pi **and upload the matching firmware to the ESP32** before testing motion.
+An old ESP32 image will not return the required `V1` acknowledgements.
 
 Or manually:
 ```bash
@@ -621,7 +645,7 @@ LLM-Pet-Test/
 |------|------|
 | [pc/server.py](pc/server.py) | **FastAPI 服务器（端口 8001）。** 中枢调度。接收 Pi 传感器数据（`POST /pi/upload`）和 PC 屏幕使用数据（`POST /pc/upload`），融合为统一状态后触发 LangGraph Agent 决策。还提供 `POST /voice`（语音聊天）和 `POST /transcribe`（音频转文字）。对话历史持久化到 `chat_history.json`。 |
 | [pc/agent.py](pc/agent.py) | **LangGraph Agent 定义。** 用显式 `StateGraph` 状态机手工搭建两个 Agent（`llm` 节点 ⇄ `tools` 节点循环 + 条件边，不再使用 `create_react_agent` 预制封装）：(1) `agent` 用于传感器驱动决策（状态→工具调用），(2) `chat_agent` 用于语音对话（带记忆）。包含 System Prompt，定义决策优先级（紧急停止 > 久坐提醒 > 情绪响应 > 不动作）。内置反思重试逻辑：工具失败后注入失败信息让 LLM 换策略。30 秒超时保护。 |
-| [pc/tools.py](pc/tools.py) | **MCP 工具定义**，使用 LangGraph `@tool` 装饰器。定义 LLM 可调用的所有工具：`play_voice`（12 种预设语音类别）、`robot_speak`（自定义 TTS 兜底）、`noop`、`set_expression`、`move_forward/backward`、`turn_left/right`、`stop_robot`、`emergency_stop`、`warn_user`、`comfort_user`。硬件工具通过 HTTP POST 发送到 Pi 并携带认证头。 |
+| [pc/tools.py](pc/tools.py) | **MCP 工具定义**，使用 LangGraph `@tool` 装饰器。除语音、表情和基础移动工具外，还提供 90° 左右转、180° `turn_around`、360° `spin` 与安全的 `execute_sequence` 多步骤动作。硬件工具通过 HTTP POST 发送到 Pi 并携带认证头。 |
 | [pc/console.py](pc/console.py) | **Web 控制台 API 路由**（`/app/*`）：状态、决策、聊天、设置、语音播报、控制、模拟注入、健康自检、日志、报告、导出。 |
 | [pc/console_state.py](pc/console_state.py) | **控制台状态与策略层：** 设置持久化、隐私门控、勿扰模式、人格预设、决策环形缓冲、冷却、效果追踪（D2）、情绪/使用历史、LLM 指标、日志缓冲。 |
 | [pc/static/console.html](pc/static/console.html) | **单文件深色仪表盘 UI。** |
@@ -643,7 +667,7 @@ LLM-Pet-Test/
 
 | 文件 | 用途 |
 |------|------|
-| [pi/server.py](pi/server.py) | **Pi 硬件服务器（端口 8000）。** FastAPI 应用，暴露端点：`/speak`（TTS：按 `TTS_PROFILE` 音色配置用 edge-tts + sox 合成，降级到 espeak-ng；请求带 `voice_key` 且与 `pi/voices` 里的预渲染片段匹配时直接播放，见 `scripts/build_voice_library.py`）、`/move`、`/stop`、`/set_expression`、`/warn`、`/comfort`。电机/GPIO 控制为 TODO（目前返回成功桩）。 |
+| [pi/server.py](pi/server.py) | **Pi 硬件服务器（端口 8000）。** FastAPI 应用，暴露 `/speak`、`/move`、`/stop`、`/motion/status`、表情与提醒端点；电机命令通过持久 USB 串口和 ACK 协议发送给 ESP32。 |
 | [pi/voice_loop.py](pi/voice_loop.py) | **Pi 语音交互循环。** 麦克风录音（VAD），重采样到 16 kHz 并做高通滤波后，发送 WAV 到 PC `/transcribe` 做 Whisper STT，把文字连同识别出的语言发送到 PC `/voice` 做 LLM 决策，通过 Pi 本地 `/speak` 用回复自身的语言播放。全程中英双语：唤醒词有中英两个别名，循环自己的固定话术也跟随最近听到的语言。处理回声消除（TTS 播放时暂停录音）。 |
 | [pi/requirements.txt](pi/requirements.txt) | Pi 端 Python 依赖（fastapi、uvicorn、edge-tts、pyttsx3 等）。 |
 
@@ -713,7 +737,9 @@ LLM 每次决策输出恰好一个工具调用：
 | `noop()` | 不执行任何操作 | LLM 组 |
 | `set_expression(type)` | 切换屏幕表情（happy/sad/angry/neutral/tired/warning） | Frontend 组 |
 | `move_forward/backward(duration, speed)` | 移动机器人 | Motion 组 |
-| `turn_left/right(duration, speed)` | 旋转机器人 | Motion 组 |
+| `turn_left/right()` | 按校准值旋转 90° | Motion 组 |
+| `turn_around(direction)` / `spin(direction)` | 原地旋转 180° / 360° | Motion 组 |
+| `execute_sequence(actions, ...)` | 顺序执行多步骤动作；持续检查停止和边缘危险 | LLM + Motion 组 |
 | `stop_robot()` | 停止移动 | Motion 组 |
 | `emergency_stop()` | 紧急停止（边缘危险） | Motion 组 |
 | `warn_user(level)` | 屏幕时间警告（low/medium/high） | LLM 组 |
@@ -990,10 +1016,30 @@ tool、不请求 Pi。如果供应商未返回文字，日志会将本地生成�
 
 ```bash
 # 在 Pi 上
-cd ~/pet_pi
-pip install -r pi/requirements.txt
+cd ~/Desktop_Pet
+source .venv/bin/activate
+python -m pip install -r pi/requirements.txt
+
+# 查找 ESP32 的稳定 USB 路径，并将它写入项目根目录的 .env：
+ls -l /dev/serial/by-id/
+# ESP32_SERIAL_PORT=/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0
+
 python pi/start.py
 ```
+
+`pi/server.py` 会持续占用这一个串口，并通过固件的 `V1` 请求/ACK 协议控制
+ESP32。在 `.env` 中把 `MOTION_TURN_90_SECONDS` 设置为小车以 0.8 速度准确
+转动 90° 所需的实测秒数（可先用 `1.0`）。左/右转固定表示 90°，转身表示
+180°，转一圈表示 360°；原地旋转会更新朝向，但不消耗四个空间方向各 10 秒
+的平移配额。下面的只读接口不会让电机运动，可查看实时朝向、动作和配额：
+
+```bash
+curl http://127.0.0.1:8000/motion/status
+```
+
+这次协议同时修改了 Pi 和 ESP32 两端，因此测试运动前既要在 Pi 上拉取最新
+Python 代码，也要把匹配的新固件重新烧录到 ESP32。ESP32 如果仍运行旧固件，
+就不会返回 Pi 所等待的 `V1` ACK。
 
 或手动启动：
 ```bash

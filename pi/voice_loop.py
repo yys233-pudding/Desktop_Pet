@@ -288,6 +288,9 @@ def transcribe(wav_bytes: bytes, sample_rate: int = SAMPLE_RATE) -> dict:
                 "language": normalize_language(result.get("language")),
                 "rejected": rejected,
             }
+        if resp.status_code == 423:
+            print("  ⏳ Robot is busy running a sequence; voice input skipped")
+            return {"text": "", "language": "", "rejected": "sequence_active"}
         print(f"  ❌ STT error HTTP {resp.status_code}: {resp.text[:100]}")
         return {}
     except requests.RequestException as e:
@@ -325,6 +328,9 @@ def chat(text: str, language: str = "") -> dict:
                 "language": normalize_language(data.get("language")) or text_language(speak_text),
                 "voice_key": str(data.get("voice_key") or ""),
             }
+        if resp.status_code == 423:
+            print("  ⏳ Robot is busy running a sequence; chat skipped")
+            return {"reply": "", "dialogue_ended": True}
         print(f"  ❌ Chat error HTTP {resp.status_code}: {resp.text[:100]}")
         return {}
     except requests.RequestException as e:

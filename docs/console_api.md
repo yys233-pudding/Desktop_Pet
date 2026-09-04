@@ -68,6 +68,10 @@ Validation rules (implemented in `console_state.update_settings`):
   the window, which may cross midnight) → **the sensor path skips the LLM decision**
   (unless `edge_danger=true`; the emergency path is always allowed). User-initiated
   actions (text chat, remote control, read-aloud) are not affected by DND.
+- While an LLM sequence is active, sensor decisions and ordinary `/voice`
+  requests are paused with HTTP 423. `/transcribe` remains available so a spoken
+  stop can still reach `/voice`; explicit stop/emergency-stop speech aborts the
+  sequence without another LLM round trip.
 
 ## 3. /app/* endpoint contract (all served by pc/console.py)
 
@@ -82,6 +86,7 @@ Validation rules (implemented in `console_state.update_settings`):
 | POST | `/app/chat/clear` | secret | Clears history and file, `{"code":200}` |
 | POST | `/app/say` | secret | `{"text": "...", "tone": "friendly"}` or `{"preset": "sit_60"}` (preset is one of the 12 play_voice keys; text comes from `_VOICE_TEXT` or the dynamic sitting text). Voice gate applies. Forwards to Pi `/speak` (attaches settings.tts voice/rate only when non-empty; a preset also sends `voice_key` so the Pi can play its pre-rendered clip when text, tone and profile match — see scripts/build_voice_library.py; free text sends no key. No `language` is sent either, so the Pi reads it off the text). Returns `{"code":200,"msg":"ok"}` or 502/403 |
 | POST | `/app/control` | secret | `{"action":"forward"\|"backward"\|"left"\|"right"\|"stop"\|"emergency_stop", "duration":2.0, "speed":0.5}`. Movement obeys the move gate; stop/emergency_stop are always allowed. Forwards to Pi `/move` or `/stop`. Also supports B4 expressions: `{"action":"expression","type":"happy"\|"sad"\|"angry"\|"neutral"\|"tired"\|"warning"}` → forwards to Pi `/set_expression` (not subject to the move gate). Records one `source="manual"` decision (tool = the manual action) |
+| POST | `/app/sequence/abort` | secret | Aborts the active multi-step sequence and sends an emergency stop to the Pi. Returns the latest sequence snapshot. |
 | POST | `/app/simulate` | secret | E1 simulated injection, see below |
 | GET | `/app/emotion/history?hours=24` | none | `{"points":[{"ts","emotion","confidence","face_detected"},...]}` (≤ 2000 points) |
 | GET | `/app/usage` | none | `{"per_app": {"VSCode": minutes,...}, "timeline":[{"ts","app","continuous_s","today_total_s"},...], "today_total_min": number}` |
@@ -130,7 +135,8 @@ canned lines ("Yes?" / "嗯？") in the language it heard last.
   "fusion": { ...same shape as the fused state fed to the LLM, may be null... },
   "gates": {"move": true, "camera": true, "voice": true},
   "dnd_active": false,
-  "settings": { ...full settings... }
+  "settings": { ...full settings... },
+  "sequence": {"active": false, "sequence": null}
 }
 ```
 
@@ -159,7 +165,7 @@ Behaviour: builds valid PiData/PCData into `srv._pi_state/_pc_state`, **sets
 ```json
 {
   "id": 17, "ts": 1755672000.0,
-  "source": "sensor" | "chat" | "simulate" | "manual",
+  "source": "sensor" | "chat" | "simulate" | "manual" | "chat_sequence",
   "trigger": "emotion=sad(0.90) app=YouTube sit=65min",
   "tool": "play_voice", "args": {"message": "sit_60"},
   "result": "You've been sitting for an hour...",

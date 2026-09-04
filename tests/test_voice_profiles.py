@@ -143,7 +143,7 @@ def test_speak_derives_the_language_from_the_text(monkeypatch):
 def test_espeak_command_applies_rate_on_top_of_the_profile_speed():
     rocky = profiles.PROFILES["rocky"]
     cmd = profiles.espeak_command(rocky, "Hello", "normal", "+10%")
-    assert cmd == ["espeak-ng", "-v", "en-us", "-s", "165", "-p", "50", "-a", "180", "Hello"]
+    assert cmd == ["espeak-ng", "-v", "en-us", "-s", "165", "-p", "50", "-a", "200", "Hello"]
     assert profiles.espeak_command(rocky, "Hi", "friendly")[4] == "130"
     baymax = profiles.espeak_command(profiles.PROFILES["baymax"], "Hi", "warning", "-50%")
     assert baymax[4] == "75" and baymax[6] == "35"

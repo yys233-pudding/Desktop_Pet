@@ -18,7 +18,7 @@ import os
 PI_ADDRESS = os.getenv("PI_ADDRESS", "http://100.78.146.71:8000")
 
 
-def test_speak(text: str, tone: str = "normal") -> dict:
+def request_speak(text: str, tone: str = "normal") -> dict:
     """Send speak command to Pi, return response"""
     url = f"{PI_ADDRESS}/speak"
     payload = {"text": text, "tone": tone}
@@ -42,7 +42,7 @@ def test_speak(text: str, tone: str = "normal") -> dict:
         raise
 
 
-def test_health() -> bool:
+def check_health() -> bool:
     """Check if Pi service is online"""
     url = f"{PI_ADDRESS}/"
     print(f"🔍 Checking Pi service status: {url}")
@@ -62,21 +62,21 @@ if __name__ == "__main__":
     print("=" * 50)
 
     # Step 1: Health check
-    if not test_health():
+    if not check_health():
         print("\n⚠️  Please start the service on Pi first:")
         print("    uvicorn pi_server:app --host 0.0.0.0 --port 8000")
         exit(1)
 
     print("\n--- Test 1: Normal tone ---")
-    test_speak("Hello, I'm your desktop pet, test successful!", tone="normal")
+    request_speak("Hello, I'm your desktop pet, test successful!", tone="normal")
     time.sleep(3)
 
     print("\n--- Test 2: Friendly tone ---")
-    test_speak("You've been using the computer for an hour, remember to take a break!", tone="friendly")
+    request_speak("You've been using the computer for an hour, remember to take a break!", tone="friendly")
     time.sleep(4)
 
     print("\n--- Test 3: Warning tone ---")
-    test_speak("Warning! You've been using the device too long, please rest immediately!", tone="warning")
+    request_speak("Warning! You've been using the device too long, please rest immediately!", tone="warning")
     time.sleep(3)
 
     print("\n✅ All voice tests completed!")

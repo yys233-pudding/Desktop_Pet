@@ -260,6 +260,94 @@ def test_control_forward_forwards_and_records_decision(client, pi_calls):
     assert record["args"] == {"duration": 30.0, "speed": 1.0}
 
 
+def test_control_turn_uses_calibrated_quarter_turn(client, pi_calls):
+    resp = client.post(
+        "/app/control",
+        json={"action": "left", "duration": 9.0, "speed": 0.2},
+    )
+
+    assert resp.status_code == 200
+    assert pi_calls[0]["json"] == {
+        "direction": "left",
+        "duration": 1.0,
+        "speed": 0.8,
+        "quarter_turns": 1,
+    }
+
+
+def test_sequence_blocks_manual_move_but_manual_stop_aborts(client, pi_calls, monkeypatch):
+    from pc import sequence
+
+    aborted = []
+    monkeypatch.setattr(sequence, "is_sequence_active", lambda: True)
+    monkeypatch.setattr(
+        sequence,
+        "abort_sequence",
+        lambda reason, stop_robot: aborted.append((reason, stop_robot)) or True,
+    )
+
+    move = client.post("/app/control", json={"action": "forward"})
+    stop = client.post("/app/control", json={"action": "stop"})
+
+    assert move.status_code == 423
+    assert stop.status_code == 200
+    assert len(pi_calls) == 1
+    assert pi_calls[0]["json"] == {}
+    assert pi_calls[0]["timeout"] == 5
+    assert pi_calls[0]["url"].endswith("/stop")
+    assert aborted == [("manual_stop", False)]
+
+
+def test_control_preserves_pi_success_payload(client, monkeypatch):
+    class Response:
+        status_code = 200
+        text = ""
+
+        def json(self):
+            return {
+                "status": "success",
+                "duration": 0.75,
+                "speed": 0.8,
+                "remaining_after_move_seconds": 0.0,
+            }
+
+    monkeypatch.setattr(requests, "post", lambda *_args, **_kwargs: Response())
+
+    resp = client.post(
+        "/app/control",
+        json={"action": "forward", "duration": 2.0, "speed": 0.8},
+    )
+
+    assert resp.status_code == 200
+    assert resp.json()["pi"]["duration"] == 0.75
+    assert resp.json()["pi"]["remaining_after_move_seconds"] == 0.0
+
+
+def test_control_preserves_pi_budget_exhausted_status(client, monkeypatch):
+    class Response:
+        status_code = 409
+        text = ""
+
+        def json(self):
+            return {
+                "detail": {
+                    "code": "direction_budget_exhausted",
+                    "message": "No travel time remains",
+                }
+            }
+
+    monkeypatch.setattr(requests, "post", lambda *_args, **_kwargs: Response())
+
+    resp = client.post(
+        "/app/control",
+        json={"action": "forward", "duration": 2.0, "speed": 0.8},
+    )
+
+    assert resp.status_code == 409
+    assert "direction_budget_exhausted" in resp.json()["msg"]
+    assert "unreachable" not in resp.json()["msg"].lower()
+
+
 def test_control_move_blocked_when_move_disabled(client, pi_calls):
     cs.update_settings({"move_enabled": False})
     resp = client.post("/app/control", json={"action": "forward"})

@@ -34,6 +34,7 @@ Audio dependency installation (on Raspberry Pi OS):
 """
 
 import asyncio
+from contextlib import asynccontextmanager
 import json
 import logging
 import os
@@ -44,6 +45,11 @@ import threading
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from dotenv import load_dotenv
+
+REPOSITORY_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+load_dotenv(os.path.join(REPOSITORY_ROOT, ".env"))
+
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
@@ -52,6 +58,11 @@ from typing import Literal
 from comm.auth import verify_secret, SECRET_HEADER
 from comm.expressions import ExpressionName
 from pi import expression_display
+from pi.motion_serial import (
+    MotionCommandRejected,
+    MotionTransportError,
+    SerialMotionBridge,
+)
 from voice.dialogue import normalize_language, text_language
 from voice.profiles import active_profile, edge_params, espeak_command, sox_command
 
@@ -63,8 +74,21 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+_motion_bridge = SerialMotionBridge.from_env()
+_TURN_90_SECONDS = max(
+    0.1, min(float(os.getenv("MOTION_TURN_90_SECONDS", "1.0")), 7.5)
+)
+_TURN_SPEED = 0.8
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    yield
+    _motion_bridge.close()
+
+
 # ── FastAPI Application ────────────────────────────────────────────────────
-app = FastAPI(title="Pi Hardware Server", version="1.0.0")
+app = FastAPI(title="Pi Hardware Server", version="1.0.0", lifespan=lifespan)
 
 
 # ── Auth Middleware ─────────────────────────────────────────────────────────
@@ -124,6 +148,9 @@ class MoveRequest(BaseModel):
     direction: Literal["forward", "backward", "left", "right"]
     duration: float = 1.0
     speed: float = 0.5
+    # 0 keeps legacy/manual time-based turns but marks heading unreliable.
+    # PC motion tools send 1 (90°), 2 (180°), or 4 (360°).
+    quarter_turns: Literal[0, 1, 2, 4] = 0
 
     def __init__(self, **data):
         if "duration" in data:
@@ -131,6 +158,8 @@ class MoveRequest(BaseModel):
         if "speed" in data:
             data["speed"] = max(0.0, min(float(data["speed"]), 1.0))
         super().__init__(**data)
+        if self.direction in {"forward", "backward"} and self.quarter_turns:
+            raise ValueError("quarter_turns must be 0 for forward/backward")
 
 class StopRequest(BaseModel):
     emergency: bool = False
@@ -150,6 +179,27 @@ class ComfortRequest(BaseModel):
 def health_check():
     """Root path: used for network liveness check (e.g., PC-side ping_pi)"""
     return {"status": "ok", "msg": "Pi Hardware Server is running"}
+
+
+@app.get("/motion/status")
+def motion_status():
+    """Report live ESP32 heading, motion and per-direction travel budgets."""
+    try:
+        hardware = _motion_bridge.query_status()
+    except MotionTransportError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "esp32_unavailable",
+                "message": str(exc),
+                "motion": _motion_bridge.status(),
+            },
+        ) from exc
+    return {
+        "status": "ok",
+        "motion": _motion_bridge.status(),
+        "hardware": hardware,
+    }
 
 # ── TTS Implementation ─────────────────────────────────────────────────────
 
@@ -338,15 +388,92 @@ def handle_speak(req: SpeakRequest):
 
 @app.post("/move")
 def handle_move(req: MoveRequest):
-    logger.info(f"🤖 Moving: direction={req.direction}, duration={req.duration}s, speed={req.speed}")
-    # TODO: Call Pi motor driver GPIO control code here
-    return {"status": "success", "action": "move"}
+    # Pi is authoritative for calibrated turns. A caller cannot claim a 90°
+    # turn while supplying an unrelated duration or speed.
+    duration = req.duration
+    speed = req.speed
+    if req.direction in {"left", "right"} and req.quarter_turns:
+        duration = round(_TURN_90_SECONDS * req.quarter_turns, 3)
+        speed = _TURN_SPEED
+    logger.info(
+        "🤖 Moving: direction=%s, duration=%ss, speed=%s, quarter_turns=%s",
+        req.direction, duration, speed, req.quarter_turns,
+    )
+    try:
+        ack = _motion_bridge.move(
+            req.direction, duration, speed, req.quarter_turns,
+        )
+    except MotionCommandRejected as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": exc.code,
+                "message": exc.raw,
+                "motion": _motion_bridge.status(),
+            },
+        ) from exc
+    except MotionTransportError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "esp32_unavailable",
+                "message": str(exc),
+                "motion": _motion_bridge.status(),
+            },
+        ) from exc
+
+    response = {
+        "status": "success",
+        "action": "move",
+        "direction": req.direction,
+        "duration": duration,
+        "speed": speed,
+        "quarter_turns": req.quarter_turns,
+        "esp32_ack": ack.raw,
+    }
+    # MOVE ACK fields: direction, effective duration, speed, predicted remaining,
+    # and the number of calibrated quarter turns.
+    if len(ack.fields) >= 4:
+        try:
+            response["duration"] = float(ack.fields[1])
+            response["remaining_after_move_seconds"] = float(ack.fields[3])
+        except ValueError:
+            pass
+    if len(ack.fields) >= 5:
+        try:
+            response["quarter_turns"] = int(ack.fields[4])
+        except ValueError:
+            pass
+    if response.get("remaining_after_move_seconds") == -1.0:
+        response["remaining_after_move_seconds"] = None
+    return response
 
 @app.post("/stop")
 def handle_stop(req: StopRequest):
     logger.info(f"⏹ Stopping: emergency={req.emergency}")
-    # TODO: Call motor brake/stop logic here
-    return {"status": "success", "action": "stop"}
+    try:
+        ack = _motion_bridge.stop(req.emergency)
+    except MotionCommandRejected as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={"code": exc.code, "message": exc.raw},
+        ) from exc
+    except MotionTransportError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "esp32_unavailable",
+                "message": str(exc),
+                "motion": _motion_bridge.status(),
+            },
+        ) from exc
+    return {
+        "status": "success",
+        "action": "stop",
+        "emergency": req.emergency,
+        "esp32_ack": ack.raw,
+    }
+
 
 @app.post("/set_expression")
 def handle_expression(req: ExpressionRequest):

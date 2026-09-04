@@ -126,10 +126,10 @@ A) IF INPUT IS A SYSTEM STATE — decide by priority (highest first):
 B) IF INPUT IS A VOICE COMMAND — map it to the tool (commands may be Chinese or English):
 - 向前走 / 前进 / go forward(s)       -> move_forward(duration=2, speed=0.8)
 - 后退 / go back / move backward(s)   -> move_backward(duration=2, speed=0.8)
-- 左转 / turn left                    -> turn_left(duration=1, speed=0.8)
-- 右转 / turn right                   -> turn_right(duration=1, speed=0.8)
-- 转身 / 转一圈 / turn around / spin around
-                                        -> turn_around(direction="left", duration=2, speed=0.7)
+- 左转 / turn left                    -> turn_left()
+- 右转 / turn right                   -> turn_right()
+- 转身 / 掉头 / turn around           -> turn_around(direction="left")
+- 转一圈 / 原地转圈 / spin around     -> spin(direction="left")
 - 停 / 停下 / stop                    -> stop_robot()
 - 紧急停止 / 危险                     -> emergency_stop()
 - 开心点 / 笑一个 / be happy (etc.)   -> set_expression(type=happy|sad|angry|neutral|tired|warning)
@@ -156,8 +156,9 @@ the user's intent.
 Examples are illustrative, not exhaustive:
 - move/go forward or forwards -> move_forward(duration=2, speed=0.8)
 - move/go back, backward, backwards, or back up -> move_backward(duration=2, speed=0.8)
-- turn left/right -> turn_left/turn_right(duration=1, speed=0.8)
-- turn around, spin around, 转身, 转一圈 -> turn_around
+- turn left/right -> turn_left/turn_right (one calibrated 90-degree turn)
+- turn around, 转身, 掉头 -> turn_around (180 degrees)
+- spin around, full circle, 转一圈, 原地转圈 -> spin (360 degrees)
 - stop/halt -> stop_robot
 - emergency stop -> emergency_stop
 
@@ -244,13 +245,17 @@ Movement tools are eligible ONLY when explicitly requested by the user:
   move_backward(duration=2, speed=0.8)
 
 - 左转, turn left:
-  turn_left(duration=1, speed=0.8)
+  turn_left()
 
 - 右转, turn right:
-  turn_right(duration=1, speed=0.8)
+  turn_right()
 
-- 转身、转一圈、原地转圈, turn around, spin around:
-  turn_around(direction="left", duration=2, speed=0.7)
+- 转身、掉头, turn around:
+  turn_around(direction="left")
+  If the user explicitly asks for clockwise/right, use direction="right".
+
+- 转一圈、原地转圈, spin around, full circle:
+  spin(direction="left")
   If the user explicitly asks for clockwise/right, use direction="right".
 
 - 停、停下, stop:
@@ -327,6 +332,20 @@ If set_expression or a movement tool was selected, provide the spoken reply as t
 If play_voice or robot_speak was selected, do not call set_expression afterward.
 
 If no meaningful action is possible, call noop(), then provide a short final response.
+
+============================================================
+6. MULTI-STEP BEHAVIORS
+
+For a request that naturally needs multiple actions (for example dance,
+patrol, celebrate, stretch, or a routine), call execute_sequence exactly once
+and put the complete ordered plan in its actions list. Allowed step tools are:
+set_expression, move_forward, move_backward, turn_left, turn_right,
+turn_around, spin, stop_robot, play_voice, and robot_speak.
+
+Do not put execute_sequence, emergency_stop, noop, warn_user, or comfort_user
+inside a sequence. Use on_error="abort" unless the user explicitly asks to
+continue after a failed step. pre_speak and post_speak are optional short
+sentences and should use the user's current language.
 
 Remember: exactly one tool initially, then final text with zero additional tool calls.
 """.strip()
@@ -410,6 +429,7 @@ _MOVEMENT_TOOL_NAMES = {
     "turn_left",
     "turn_right",
     "turn_around",
+    "spin",
     "stop_robot",
     "emergency_stop",
 }
@@ -582,9 +602,9 @@ _trim_history = trim_messages(
 
 
 _MOVEMENT_REQUEST_RE = re.compile(
-    r"向前走|前进|后退|倒退|左转|右转|转身|转一圈|原地转圈|停下|停止|紧急停止|"
+    r"向前走|前进|后退|倒退|左转|右转|转身|掉头|转一圈|原地转圈|停下|停止|紧急停止|"
     r"\b(?:move|go)\s+(?:forwards?|back(?:wards?)?)\b|\bback\s+up\b|"
-    r"\bturn\s+(?:left|right|around)\b|\bspin\s+around\b|"
+    r"\bturn\s+(?:left|right|around)\b|\bspin\s+around\b|\bfull\s+circle\b|"
     r"\b(?:emergency\s+)?(?:stop|halt)\b",
     flags=re.IGNORECASE,
 )
@@ -627,18 +647,23 @@ def _execute_clear_movement_fallback(text: str) -> dict | None:
         tool_name, speak_text = "emergency_stop", "Emergency stop activated."
     elif re.search(r"\b(?:stop|halt)\b|停下|停止", normalized):
         tool_name, speak_text = "stop_robot", "Stopped."
-    elif re.search(r"\b(?:turn|spin)\s+around\b|转身|转一圈|原地转圈", normalized):
+    elif re.search(r"\bspin\s+around\b|\bfull\s+circle\b|转一圈|原地转圈", normalized):
+        direction = "right" if re.search(r"\b(?:right|clockwise)\b|顺时针", normalized) else "left"
+        tool_name = "spin"
+        args = {"direction": direction}
+        speak_text = "Spinning one full circle now."
+    elif re.search(r"\bturn\s+around\b|转身|掉头", normalized):
         direction = "right" if re.search(r"\b(?:right|clockwise)\b|顺时针", normalized) else "left"
         tool_name = "turn_around"
-        args = {"direction": direction, "duration": 2.0, "speed": 0.7}
+        args = {"direction": direction}
         speak_text = "Turning around now."
     elif re.search(r"\bturn\s+left\b|左转", normalized):
         tool_name = "turn_left"
-        args = {"duration": 1.0, "speed": 0.8}
+        args = {}
         speak_text = "Turning left now."
     elif re.search(r"\bturn\s+right\b|右转", normalized):
         tool_name = "turn_right"
-        args = {"duration": 1.0, "speed": 0.8}
+        args = {}
         speak_text = "Turning right now."
     elif re.search(r"\b(?:move|go)\s+back(?:wards?)?\b|\bback\s+up\b|后退|倒退", normalized):
         tool_name = "move_backward"

@@ -84,7 +84,7 @@ def test_clear_movement_falls_back_after_both_llm_attempts(monkeypatch):
     action, _ = agent.run_chat("Tommy, can you turn left?", [])
 
     assert calls == [True, True]
-    assert executed == [{"duration": 1.0, "speed": 0.8}]
+    assert executed == [{}]
     assert action["tool"] == "turn_left"
     assert action["speak_text"] == "Turning left now."
     assert "clear_command_fallback" in action["path"]

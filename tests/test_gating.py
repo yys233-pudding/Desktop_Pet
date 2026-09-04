@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from comm.auth import get_secret_headers
 from pc import console_state as cs
 from pc import server, tools
+from pc import sequence
 
 
 # ── Fixtures & helpers ──────────────────────────────────────────────────────
@@ -96,6 +97,41 @@ def test_transcribe_respects_voice_gate(client):
     assert "voice disabled" in blocked.json()["msg"]
 
 
+def test_sequence_blocks_chat_but_voice_stop_remains_available(client, monkeypatch):
+    aborted = []
+
+    class EmergencyTool:
+        @staticmethod
+        def invoke(args):
+            assert args == {}
+            return "emergency stop executed"
+
+    monkeypatch.setattr(sequence, "is_sequence_active", lambda: True)
+    monkeypatch.setattr(
+        sequence,
+        "abort_sequence",
+        lambda reason, stop_robot: aborted.append((reason, stop_robot)) or True,
+    )
+    monkeypatch.setattr(tools, "emergency_stop", EmergencyTool())
+
+    busy = client.post("/voice", json={"text": "Tell me a joke", "language": "en"})
+    stopped = client.post("/voice", json={"text": "Emergency stop", "language": "en"})
+
+    assert busy.status_code == 423
+    assert stopped.status_code == 200
+    assert stopped.json()["action"]["tool"] == "emergency_stop"
+    assert stopped.json()["speak_text"] == "Stopped."
+    assert aborted == [("voice_stop", False)]
+
+
+def test_sequence_does_not_block_transcription_safety_channel(client, monkeypatch):
+    """STT must remain reachable so a spoken stop can reach /voice."""
+    monkeypatch.setattr(sequence, "is_sequence_active", lambda: True)
+    response = client.post("/transcribe", json={})
+    assert response.status_code == 400
+    assert response.json()["msg"] == "audio must not be empty"
+
+
 # ── B1: camera gate ─────────────────────────────────────────────────────────
 
 def test_camera_gate_hides_emotion_from_the_llm(monkeypatch):
@@ -129,7 +165,7 @@ def test_move_gate_blocks_movement_but_never_the_stops(monkeypatch):
     assert tools.move_forward.invoke({"duration": 1, "speed": 0.5}).startswith(
         "FAILED: movement disabled"
     )
-    assert tools.turn_left.invoke({"duration": 1, "speed": 0.5}).startswith(
+    assert tools.turn_left.invoke({}).startswith(
         "FAILED: movement disabled"
     )
     assert tools.turn_around.invoke({}).startswith(
@@ -154,12 +190,13 @@ def test_turn_around_uses_safe_defaults(monkeypatch):
     monkeypatch.setattr(tools.requests, "post", fake_post)
     cs.update_settings({"move_enabled": True})
 
-    assert tools.turn_around.invoke({}) == "turning around left for 2.0s"
+    assert tools.turn_around.invoke({}) == "turning left for 2.0s"
     assert sent["url"].endswith("/move")
     assert sent["json"] == {
         "direction": "left",
         "duration": 2.0,
-        "speed": 0.5,
+        "speed": 0.8,
+        "quarter_turns": 2,
     }
 
 
@@ -194,9 +231,28 @@ def test_left_and_right_use_consistent_turn_defaults(monkeypatch):
     assert tools.turn_left.invoke({}) == "turning left for 1.0s"
     assert tools.turn_right.invoke({}) == "turning right for 1.0s"
     assert sent == [
-        {"direction": "left", "duration": 1.0, "speed": 0.8},
-        {"direction": "right", "duration": 1.0, "speed": 0.8},
+        {"direction": "left", "duration": 1.0, "speed": 0.8, "quarter_turns": 1},
+        {"direction": "right", "duration": 1.0, "speed": 0.8, "quarter_turns": 1},
     ]
+
+
+def test_spin_uses_four_calibrated_quarter_turns(monkeypatch):
+    sent = {}
+
+    def fake_post(url, json, **kwargs):
+        sent.update(json)
+        return _OkResponse()
+
+    monkeypatch.setattr(tools.requests, "post", fake_post)
+    cs.update_settings({"move_enabled": True})
+
+    assert tools.spin.invoke({"direction": "right"}) == "turning right for 4.0s"
+    assert sent == {
+        "direction": "right",
+        "duration": 4.0,
+        "speed": 0.8,
+        "quarter_turns": 4,
+    }
 
 
 # ── C2: Do Not Disturb ──────────────────────────────────────────────────────

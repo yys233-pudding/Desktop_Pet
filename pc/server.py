@@ -26,6 +26,7 @@ How to start (from project root):
 
 import json
 import logging
+import re
 import sys
 import os
 import threading
@@ -49,6 +50,15 @@ from pc.console import router as console_router
 from voice.dialogue import normalize_language, text_language
 
 load_dotenv()
+
+_STOP_COMMAND_RE = re.compile(
+    r"紧急停止|停下|停止|\b(?:emergency\s+stop|stop|halt)\b",
+    flags=re.IGNORECASE,
+)
+_NEGATED_STOP_RE = re.compile(
+    r"不要停|别停|\b(?:don't|do\s+not|never)\s+(?:stop|halt)\b",
+    flags=re.IGNORECASE,
+)
 
 
 def run_agent(state_str: str) -> dict:
@@ -401,7 +411,7 @@ def _decision_signature(fusion: dict) -> tuple:
 
 
 # ── Sensor-path voice playback ─────────────────────────────────────────────
-_PI_BASE = os.getenv("PI_BASE_URL", "http://10.21.31.23:8000")
+_PI_BASE = os.getenv("PI_BASE_URL", "").strip().rstrip("/")
 _VOICE_TOOLS = {"play_voice", "robot_speak"}
 _VALID_TONES = {"normal", "friendly", "warning"}
 
@@ -418,6 +428,9 @@ def _play_action_on_pi(action: dict) -> None:
     spoken. Sensor path only — the voice-chat path plays replies in
     pi/voice_loop.py, which has its own echo guard."""
     if not console_state.is_voice_enabled():
+        return
+    if not _PI_BASE:
+        logger.error("[Server] PI_BASE_URL is not configured; cannot play reminder")
         return
     tool = action.get("tool")
     text = (action.get("result") or "").strip()
@@ -488,6 +501,16 @@ async def _handle_fusion(source: str = "sensor") -> JSONResponse:
         fusion["emotion"]["stale"],
         fusion["usage"]["stale"],
     )
+
+    # A choreography owns motion until completion. Its worker checks edge
+    # danger continuously and sends emergency stop without another LLM call.
+    from pc.sequence import is_sequence_active
+    if is_sequence_active():
+        return JSONResponse(content={
+            "code": 200,
+            "msg": "sequence active, sensor decision skipped",
+            "fusion_state": fusion,
+        })
 
     # Do Not Disturb (C2): the sensor path stays silent, but the emergency
     # path is never blocked. Dedup/interval state is deliberately untouched so
@@ -712,6 +735,49 @@ async def voice_command(request: Request):
     if not text:
         return JSONResponse(status_code=400, content={"code": 400, "msg": "text must not be empty"})
 
+    from pc import sequence as sequence_mod
+    if sequence_mod.is_sequence_active():
+        # Voice remains a safety channel during choreography. Ordinary chat is
+        # locked, but a clear stop command bypasses the LLM and stops now.
+        if _STOP_COMMAND_RE.search(text) and not _NEGATED_STOP_RE.search(text):
+            sequence_mod.abort_sequence("voice_stop", stop_robot=False)
+            from pc.tools import emergency_stop
+            result = await asyncio.to_thread(emergency_stop.invoke, {})
+            failed = str(result).startswith("FAILED:")
+            reply = (
+                "停止失败，请立即手动断开电机电源。"
+                if failed and language == "zh"
+                else "Stop failed. Disconnect motor power immediately."
+                if failed
+                else "已停止。"
+                if language == "zh"
+                else "Stopped."
+            )
+            action = {
+                "tool": "emergency_stop",
+                "args": {},
+                "result": str(result),
+                "speak_text": reply,
+                "dialogue_ended": True,
+                "path": ["sequence", "voice_stop"],
+            }
+            console_state.record_decision(
+                "chat", None, action, 0.0, note=f'User said: "{text[:60]}"'
+            )
+            return JSONResponse(content={
+                "code": 200,
+                "msg": "Sequence stopped",
+                "speak_text": reply,
+                "dialogue_ended": True,
+                "language": text_language(reply),
+                "tts": _tts_prefs(),
+                "action": action,
+            })
+        return JSONResponse(
+            status_code=423,
+            content={"code": 423, "msg": "busy executing sequence"},
+        )
+
     logger.info("[Server] Received voice input (%s): %s", language or "unknown", text)
 
     try:
@@ -760,7 +826,11 @@ async def voice_command(request: Request):
     llm_reply = action.get("speak_text", "")
     voice_tools = {"play_voice", "robot_speak"}
 
-    if tool in voice_tools:
+    if tool == "execute_sequence" and (action.get("args") or {}).get("pre_speak"):
+        # The background worker owns pre/post speech; avoid saying the LLM's
+        # acknowledgement over the same speaker at the same time.
+        speak_text = ""
+    elif tool in voice_tools:
         speak_text = tool_result
     else:
         speak_text = llm_reply
