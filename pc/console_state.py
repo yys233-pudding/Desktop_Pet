@@ -90,7 +90,7 @@ DEFAULT_SETTINGS: dict = {
     "sit_thresholds_min": {"gentle": 30, "firm": 60, "urgent": 90},
     "reminder_cooldown_min": 10,
     "dnd": {"scheduled": False, "start": "23:00", "end": "07:00", "until_ts": 0},
-    "persona": {"preset": "gentle", "pet_name": "Pip"},
+    "persona": {"preset": "gentle", "pet_name": "Tommy"},
     "tts": {"voice": "", "rate": ""},
 }
 
@@ -250,11 +250,33 @@ def update_settings(patch: dict) -> dict:
     if not isinstance(patch, dict):
         raise SettingsError("settings patch must be a JSON object")
     with _lock:
+        old_pet_name = _settings.get("persona", {}).get("pet_name", "")
         new_settings = _validate_patch(patch, _settings)
         _settings.clear()
         _settings.update(new_settings)
         _save_settings()
         snapshot = _deep_copy(_settings)
+        new_pet_name = new_settings.get("persona", {}).get("pet_name", "")
+        pet_name_changed = (
+            "persona" in patch
+            and isinstance(patch.get("persona"), dict)
+            and "pet_name" in patch["persona"]
+            and new_pet_name != old_pet_name
+        )
+    # The bot-name field doubles as the wake trigger word. Push the new value
+    # into voice.dialogue so PC-side wake-word checks pick it up immediately
+    # (no restart). Lazy import: console_state is imported by tests that may
+    # not have the voice package on PYTHONPATH.
+    if pet_name_changed:
+        try:
+            from voice.dialogue import set_wake_prefix as _set_wake_prefix
+            _set_wake_prefix(new_pet_name)
+            logger.info(
+                "[Console] wake prefix synced to %r (persona.pet_name changed)",
+                new_pet_name,
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.warning("[Console] failed to sync wake prefix: %s", e)
     for callback in list(_settings_listeners):
         try:
             callback()
@@ -314,7 +336,7 @@ def get_prompt_vars() -> dict:
         persona = dict(_settings["persona"])
     preset = PERSONAS.get(persona.get("preset", "gentle"), PERSONAS["gentle"])
     return {
-        "pet_name": persona.get("pet_name", "Pip"),
+        "pet_name": persona.get("pet_name", "Tommy"),
         "persona_preset": persona.get("preset", "gentle"),
         "persona_label": preset["label"],
         "persona_style": preset["style"],

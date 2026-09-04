@@ -41,9 +41,32 @@ logger = logging.getLogger(__name__)
 # tiny=39MB fastest | base=140MB recommended | small=460MB more accurate
 WHISPER_MODEL = os.getenv("WHISPER_MODEL", "base")
 STT_LANGUAGE = os.getenv("STT_LANGUAGE", "en").strip().lower() or "en"
-STT_INITIAL_PROMPT = os.getenv("STT_INITIAL_PROMPT", "").strip() or (
-    f"English speech. The desktop pet's name is {WAKE_PREFIX}."
-)
+
+# Module-level attribute kept for backward compatibility (tests reference it
+# via monkeypatch.setattr). Whether the value is an env-var override or a
+# derived default is tracked separately so transcribe() can rebuild the
+# default from the current WAKE_PREFIX on every call.
+_STT_INITIAL_PROMPT_OVERRIDE = os.getenv("STT_INITIAL_PROMPT", "").strip()
+_DEFAULT_PROMPT_TEMPLATE = "English speech. The desktop pet's name is {name}."
+_DEFAULT_PROMPT_AT_LOAD = _DEFAULT_PROMPT_TEMPLATE.format(name=WAKE_PREFIX)
+STT_INITIAL_PROMPT = _STT_INITIAL_PROMPT_OVERRIDE or _DEFAULT_PROMPT_AT_LOAD
+
+
+def _effective_initial_prompt() -> str:
+    """The prompt actually used by transcribe() right now.
+
+    Priority:
+    1. ``STT_INITIAL_PROMPT`` env var (highest — set once at boot).
+    2. Anything monkey-patched onto ``STT_INITIAL_PROMPT`` after import
+       (used by tests to inject a controlled value).
+    3. The default rebuilt from the live ``WAKE_PREFIX`` so persona changes
+       from the web console propagate to Whisper on the next call.
+    """
+    if _STT_INITIAL_PROMPT_OVERRIDE:
+        return _STT_INITIAL_PROMPT_OVERRIDE
+    if STT_INITIAL_PROMPT and STT_INITIAL_PROMPT != _DEFAULT_PROMPT_AT_LOAD:
+        return STT_INITIAL_PROMPT
+    return _DEFAULT_PROMPT_TEMPLATE.format(name=WAKE_PREFIX)
 
 # ── VAD Configuration (fine-tunable via environment variables) ──────────────
 # Volume threshold: above this value is considered "speaking" (RMS energy value, float32 range 0~1)
@@ -314,8 +337,10 @@ def transcribe(audio: np.ndarray, sample_rate: int = 16000,
             "fp16": False,
             "condition_on_previous_text": False,
         }
-        if STT_INITIAL_PROMPT:
-            options["initial_prompt"] = STT_INITIAL_PROMPT
+        # Always rebuild from current state so WAKE_PREFIX changes take effect.
+        prompt = _effective_initial_prompt()
+        if prompt:
+            options["initial_prompt"] = prompt
         result = model.transcribe(tmp_path, **options)
         text = result["text"].strip()
         logger.info("[STT] Recognition result: %s", text)

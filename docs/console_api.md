@@ -35,7 +35,7 @@ data/                 运行时数据目录（gitignore）：settings.json、dec
   "sit_thresholds_min": {"gentle": 30, "firm": 60, "urgent": 90},
   "reminder_cooldown_min": 10,
   "dnd": {"scheduled": false, "start": "23:00", "end": "07:00", "until_ts": 0},
-  "persona": {"preset": "gentle", "pet_name": "Pip"},
+  "persona": {"preset": "gentle", "pet_name": "Tommy"},
   "tts": {"voice": "", "rate": ""}
 }
 ```

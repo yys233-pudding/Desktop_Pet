@@ -1,6 +1,8 @@
 """Wake-prefix and spoken-dialogue session helpers.
 
-The microphone loops use ``VOICE_WAKE_PREFIX`` to open a short conversational
+The microphone loops use ``WAKE_PREFIX`` (sourced from the ``VOICE_WAKE_PREFIX``
+env var, or ``pc/console_state.settings.persona.pet_name`` once the operator
+has saved the bot-name field in the web console) to open a short conversational
 session.  The agent emits a machine-readable dialogue marker which is removed
 before TTS playback.
 """
@@ -9,12 +11,43 @@ from __future__ import annotations
 
 import os
 import re
+import threading
 
 
-WAKE_PREFIX = os.getenv(
-    "VOICE_WAKE_PREFIX",
-    os.getenv("WAKE_PHRASE", "Pip"),
-).strip() or "Pip"
+# Module-level mutable. Initial value comes from the env at import time so
+# existing deployments keep working unchanged. The web console replaces it at
+# runtime via set_wake_prefix(); pc/console_state.py propagates each save to
+# both this module and the Pi's matching module variable.
+WAKE_PREFIX = (
+    os.getenv("VOICE_WAKE_PREFIX", os.getenv("VOICE_PHRASE", "Tommy")).strip() or "Tommy"
+)[:20]
+
+_wake_prefix_lock = threading.Lock()
+
+
+def get_wake_prefix() -> str:
+    """Return the current wake prefix (thread-safe)."""
+    with _wake_prefix_lock:
+        return WAKE_PREFIX
+
+
+def set_wake_prefix(value) -> str:
+    """Validate and store a new wake prefix.
+
+    Empty / whitespace-only values are rejected so the bot never goes deaf.
+    Length is capped to 20 characters to match the persona.pet_name validator
+    on the PC side (the source of truth).
+
+    Returns the value that was actually stored.
+    """
+    cleaned = str(value or "").strip()[:20]
+    if not cleaned:
+        raise ValueError("wake prefix must not be empty")
+    global WAKE_PREFIX
+    with _wake_prefix_lock:
+        WAKE_PREFIX = cleaned
+    return WAKE_PREFIX
+
 
 DIALOGUE_IDLE_TIMEOUT = max(
     0.1,
@@ -29,14 +62,20 @@ _DIALOGUE_MARKER_RE = re.compile(
 
 def split_wake_prefix(
     text: str,
-    prefix: str = WAKE_PREFIX,
+    prefix: str | None = None,
 ) -> tuple[bool, str]:
     """Return whether *text* starts with *prefix* and the remaining command.
+
+    ``prefix`` defaults to the current ``WAKE_PREFIX`` (read at call time, so
+    runtime updates from the console take effect on the next call). Tests can
+    still pass an explicit prefix to avoid touching module state.
 
     Matching is case-insensitive, requires complete words, and tolerates
     punctuation.  For example, ``Pip, turn left`` returns ``(True,
     "turn left")`` while ``pipeline`` does not activate ``Pip``.
     """
+    if prefix is None:
+        prefix = get_wake_prefix()
     words = re.findall(r"\w+", prefix, flags=re.UNICODE)
     if not words:
         return False, text.strip()

@@ -138,7 +138,7 @@ def test_settings_patch_applies_and_deep_merges(client):
     assert settings["voice_enabled"] is False
     assert settings["sit_thresholds_min"]["firm"] == 45
     assert settings["persona"]["preset"] == "coach"
-    assert settings["persona"]["pet_name"] == "Pip"
+    assert settings["persona"]["pet_name"] == "Tommy"
     assert cs.is_voice_enabled() is False
 
 
@@ -169,7 +169,7 @@ def test_state_shape_when_nothing_connected(anon_client):
     assert body["llm"] == {"ok": None, "last_ok_ts": None, "last_error": None}
     assert body["gates"] == {"move": True, "camera": True, "voice": True}
     assert body["dnd_active"] is False
-    assert body["settings"]["persona"]["pet_name"] == "Pip"
+    assert body["settings"]["persona"]["pet_name"] == "Tommy"
 
 
 def test_state_reports_fusion_and_online_flags(anon_client, monkeypatch):
@@ -455,7 +455,7 @@ def test_report_generates_text_and_records_metric(client, monkeypatch):
     body = client.post("/app/report", json={"period": "today"}).json()
     assert body["code"] == 200
     assert body["report"].startswith("You've been on the computer")    # <think> stripped
-    assert "Pip" in fake.calls[0][0].content                 # persona injected
+    assert "Tommy" in fake.calls[0][0].content                 # persona injected
     assert "Period:" in fake.calls[0][1].content              # stats digest attached
     assert cs.get_metrics()["by_kind"]["report"]["calls"] == 1
 

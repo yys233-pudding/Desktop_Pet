@@ -249,7 +249,44 @@ async def post_app_settings(request: Request):
         except console_state.SettingsError as e:
             return _err(400, str(e))
 
-    return {"code": 200, "settings": settings or console_state.get_settings()}
+    # The bot-name field doubles as the wake trigger word. The PC side has
+    # already updated voice.dialogue inside update_settings(); forward the
+    # same value to the Pi so its voice_loop recognises the new name on the
+    # next utterance. Best-effort: if the Pi is offline, the PC change still
+    # applies, and the operator can retry from /app/health after Pi boots.
+    pi_push = None
+    persona_block = patch.get("persona") if isinstance(patch, dict) else None
+    if isinstance(persona_block, dict) and "pet_name" in persona_block and settings:
+        pi_push = await _push_wake_prefix_to_pi(settings["persona"]["pet_name"])
+
+    response = {"code": 200, "settings": settings or console_state.get_settings()}
+    if pi_push is not None:
+        response["pi_wake_prefix_sync"] = pi_push
+    return response
+
+
+async def _push_wake_prefix_to_pi(value: str) -> dict:
+    """Forward the new bot-name to the Pi's /app/setting/wake_prefix endpoint.
+
+    Returns a small status dict (always — the settings endpoint surfaces it to
+    the operator as a toast), or None on a hard error that the caller should
+    ignore so a transient Pi outage cannot block a save.
+    """
+    payload = {"wake_prefix": value}
+    try:
+        resp = await asyncio.to_thread(_pi_post, "/app/setting/wake_prefix", payload, 5)
+    except requests.RequestException as e:
+        logger.warning("[Console] failed to push wake prefix to Pi: %s", e)
+        return {"ok": False, "error": f"Pi unreachable: {e}"}
+    status = getattr(resp, "status_code", 200)
+    if status == 200:
+        logger.info("[Console] wake prefix pushed to Pi: %r", value)
+        return {"ok": True, "wake_prefix": value}
+    detail = str(getattr(resp, "text", ""))[:200]
+    logger.warning(
+        "[Console] Pi rejected wake prefix update: HTTP %s %s", status, detail,
+    )
+    return {"ok": False, "error": f"Pi HTTP {status} {detail}".strip()}
 
 
 # ── A2 / E2: decision stream ────────────────────────────────────────────────

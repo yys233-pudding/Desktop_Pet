@@ -886,10 +886,13 @@ footer .sep{margin:0 7px;opacity:.6}
 
         <div class="grid g2">
           <div class="card">
-            <div class="card-t">Who it is <span class="s">C3 · Name &amp; persona</span></div>
+            <div class="card-t">Who it is <span class="s">C3 · Bot name &amp; persona</span></div>
             <div class="field" style="margin-bottom:14px">
-              <label>Name (≤20 characters, saved on blur)</label>
-              <input type="text" id="petNameInput" maxlength="20" placeholder="Pip">
+              <label>Bot name (the wake word — what you say to get its attention, ≤20 characters)</label>
+              <input type="text" id="petNameInput" maxlength="20" placeholder="Tommy">
+            </div>
+            <div class="note" style="margin-bottom:14px">
+              Saving this field updates the wake trigger word on both PC and Pi in real time. The next time you speak to it, start with the new name.
             </div>
             <div class="persona-grid" id="personaGrid"></div>
           </div>
@@ -1778,7 +1781,7 @@ footer .sep{margin:0 7px;opacity:.6}
   function renderHead(st) {
     var s = (st && st.settings) || Store.settings || {};
     var persona = s.persona || {};
-    var name = persona.pet_name || 'Pip';
+    var name = persona.pet_name || 'Tommy';
     U.text('petTitle', name + '\'s Diary');
     U.text('feedPetName', name);
     U.text('speakPetName', name);
@@ -2447,6 +2450,13 @@ footer .sep{margin:0 7px;opacity:.6}
           renderHead(Store.state);
         }
         if (okMsg) U.toast(okMsg, 'ok');
+        // Surface Pi-side wake-prefix sync (bot name doubles as wake word).
+        var sync = res && res.pi_wake_prefix_sync;
+        if (sync && sync.ok) {
+          U.toast('Wake word synced to Pi', 'ok');
+        } else if (sync && !sync.ok) {
+          U.toast('Saved on PC, but Pi sync failed — ' + (sync.error || 'unknown'), 'warn');
+        }
         return res;
       }, function (err) {
         load();      // roll back to the server's truth on failure

@@ -40,6 +40,7 @@ from typing import Literal
 from comm.auth import verify_secret, SECRET_HEADER
 from comm.expressions import ExpressionName
 from pi import expression_display
+from voice import dialogue as voice_dialogue
 
 # ── Logging Configuration ───────────────────────────────────────────────────
 logging.basicConfig(
@@ -118,6 +119,13 @@ class WarnRequest(BaseModel):
 
 class ComfortRequest(BaseModel):
     emotion: Literal["sad", "stressed"] = "sad"
+
+class WakePrefixRequest(BaseModel):
+    """Pushed by the PC console when the operator saves the bot-name field.
+    The Pi's voice_loop reads voice.dialogue.WAKE_PREFIX on every wake-word
+    check, so the new value takes effect on the next utterance without a
+    process restart."""
+    wake_prefix: str
 
 # ── Route Definitions ───────────────────────────────────────────────────────
 
@@ -322,6 +330,25 @@ def handle_comfort(req: ComfortRequest):
     logger.info(f"💙 Comforting user: emotion={req.emotion}")
     # TODO: Play gentle animation or healing sound effect
     return {"status": "success", "action": "comfort"}
+
+@app.post("/app/setting/wake_prefix")
+def handle_set_wake_prefix(req: WakePrefixRequest):
+    """Receive the current bot-name from the PC console.
+
+    The Pi's voice_loop reads ``voice.dialogue.WAKE_PREFIX`` on every
+    wake-word check, so updating the module value here is enough — the
+    next utterance picks it up without restarting voice_loop.
+    """
+    try:
+        stored = voice_dialogue.set_wake_prefix(req.wake_prefix)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    logger.info(f"🏷  Wake prefix updated to {stored!r} (from PC)")
+    return {
+        "status": "success",
+        "action": "set_wake_prefix",
+        "wake_prefix": stored,
+    }
 
 if __name__ == "__main__":
     import uvicorn
