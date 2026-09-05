@@ -72,7 +72,7 @@ PROFILES = {
             "60", "0.32", "0.4", "1.3", "-s",
             "reverb", "50",
             "treble", "+2",
-            "gain", "-l", "6",
+            "gain", "-l", "12",
         ),
         espeak_rate={"normal": 150, "friendly": 130, "warning": 175},
         espeak_pitch=50,
