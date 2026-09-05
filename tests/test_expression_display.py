@@ -32,7 +32,7 @@ def test_expression_mapping_matches_public_contract():
     assert display.EMOJI_BY_EXPRESSION == EXPECTED_EMOJI
 
 
-def test_render_expression_draws_only_one_centered_emoji(monkeypatch):
+def test_render_expression_draws_centered_emoji_with_metrics_fallback(monkeypatch):
     text_calls = []
 
     class RecordingDraw:
@@ -51,29 +51,33 @@ def test_render_expression_draws_only_one_centered_emoji(monkeypatch):
     assert image.mode == "RGB"
     assert image.size == (240, 240)
     assert image.getpixel((0, 0)) == display.BACKGROUND_COLOR
-    assert len(text_calls) == 1
-    assert text_calls[0][0] == (35, 30)
-    assert text_calls[0][1] == "😊"
-    assert text_calls[0][2]["fill"] == display.EMOJI_COLOR
+    # The ink probe rasterizes blank under the mocked draw, so the renderer
+    # falls back to the metrics fitter; the last text call is the final glyph.
+    assert text_calls[-1][0] == (35, 30)
+    assert text_calls[-1][1] == "😊"
+    assert text_calls[-1][2]["fill"] == display.EMOJI_COLOR
 
 
-def test_all_expressions_use_96_percent_of_the_screen(monkeypatch):
+def test_all_expressions_cover_the_screen_with_their_ink(monkeypatch):
     requested_sizes = []
 
     class RecordingDraw:
-        def textbbox(self, _position, _text, font):
-            return (0, 0, font, font)
-
         def text(self, _position, _text, **_kwargs):
             pass
 
     monkeypatch.setattr(display.ImageDraw, "Draw", lambda _image: RecordingDraw())
     monkeypatch.setattr(display, "_load_font", lambda size: requested_sizes.append(size) or size)
+    # Pretend the emoji's ink is 100x80 probe pixels, centered on the origin.
+    monkeypatch.setattr(
+        display, "_measure_ink", lambda _emoji: ((100.0, 80.0), (0.0, 0.0))
+    )
 
     for expression in EXPECTED_EMOJI:
         requested_sizes.clear()
-        display.render_expression(expression, 240, 240)
-        assert requested_sizes[0] == 230  # 96% of 240, rounded down by int().
+        image = display.render_expression(expression, 240, 240)
+        # cover scale = max(240/100, 240/80) = 3 → font at 3x the probe size
+        assert requested_sizes == [3 * display.INK_PROBE_SIZE]
+        assert image.size == (240, 240)
 
 
 def test_encode_rgb565_is_row_major_little_endian(rgb_test_image):

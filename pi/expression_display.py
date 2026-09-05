@@ -26,9 +26,9 @@ FB_VIRTUAL_SIZE_PATH = os.getenv(
 BACKGROUND_COLOR = (15, 15, 25)
 EMOJI_COLOR = (255, 255, 255)
 
-# Let every expression use almost the entire panel. Keep a small 2% margin to
-# avoid clipping antialiased pixels at the bezel.
-EXPRESSION_FILL_RATIO = 1.5
+# Let every expression use the entire panel: the fitter measures the glyph's
+# actual ink box, so 1.00 means ink touches the bezel, not the font's em box.
+EXPRESSION_FILL_RATIO = 1.00
 
 # Keep the emoji characters already proven by test_touch wherever the
 # expression names overlap. ``warning`` reuses its fear emoji; ``tired`` is
@@ -96,7 +96,11 @@ def _fit_emoji(
     fill_ratio = max(0.1, min(float(fill_ratio), 1.0))
     max_width = max(1, int(width * fill_ratio))
     max_height = max(1, int(height * fill_ratio))
-    start_size = max(12, int(min(width, height) * fill_ratio))
+    # Emoji ink occupies only ~70-85% of the font's em box, so a starting
+    # guess of min(w,h) would "fit" immediately and leave a big empty frame.
+    # Start well above the panel and let the loop walk down to the largest
+    # font whose actual glyph ink still fits.
+    start_size = max(12, int(min(width, height) * fill_ratio * 1.4))
 
     for size in range(start_size, 11, -4):
         font = _load_font(size)
@@ -108,12 +112,53 @@ def _fit_emoji(
     return font, draw.textbbox((0, 0), emoji, font=font)
 
 
+# Reference font size for the rasterized-ink probe.  Font metrics (textbbox)
+# report the glyph's em box, which for the fonts on the panel is much larger
+# than the visible emoji ink — that gap was the 2cm bezel margin.  Rendering
+# the glyph once and measuring the lit pixels gives the true ink box.
+INK_PROBE_SIZE = 128
+
+
+def _measure_ink(emoji: str) -> tuple[tuple[float, float], tuple[float, float]] | None:
+    """Rasterize ``emoji`` once at INK_PROBE_SIZE and measure the true ink.
+
+    Returns ``((ink_w, ink_h), (dx, dy))``: the ink's pixel size and the offset
+    from the text origin to the ink's center (both in probe pixels, scaling
+    linearly with font size).  ``None`` when the glyph rasterizes blank
+    (missing glyph or a mocked renderer); the caller then falls back to the
+    metrics-based fitter.
+    """
+    font = _load_font(INK_PROBE_SIZE)
+    probe = Image.new("L", (INK_PROBE_SIZE * 2, INK_PROBE_SIZE * 2), 0)
+    origin = (INK_PROBE_SIZE // 2, INK_PROBE_SIZE // 2)
+    ImageDraw.Draw(probe).text(origin, emoji, font=font, fill=255)
+    bbox = probe.getbbox()
+    if bbox is None:
+        return None
+    ink_w = bbox[2] - bbox[0]
+    ink_h = bbox[3] - bbox[1]
+    if ink_w <= 0 or ink_h <= 0:
+        return None
+    offset = (
+        (bbox[0] + bbox[2]) / 2 - origin[0],
+        (bbox[1] + bbox[3]) / 2 - origin[1],
+    )
+    return (ink_w, ink_h), offset
+
+
 def render_expression(
     expression: ExpressionName,
     width: int,
     height: int,
 ) -> Image.Image:
-    """Create a dark frame containing exactly one large, centered emoji."""
+    """Create a dark frame with one emoji blown up until its ink covers it.
+
+    Like CSS ``background-size: cover``: the emoji's *ink* (not the font's em
+    box) is scaled so it touches the bezel on the short axis, and any overflow
+    on the long axis is center-cropped.  When the glyph cannot be rasterized
+    for measurement, falls back to fitting the font's reported bounding box
+    inside the panel (no cropping).
+    """
     if expression not in EXPRESSION_NAMES:
         raise ValueError(f"unknown expression: {expression}")
     if width <= 0 or height <= 0:
@@ -122,6 +167,22 @@ def render_expression(
     emoji = EMOJI_BY_EXPRESSION[expression]
     image = Image.new("RGB", (width, height), BACKGROUND_COLOR)
     draw = ImageDraw.Draw(image)
+
+    measured = _measure_ink(emoji)
+    if measured is not None:
+        (ink_w, ink_h), (dx, dy) = measured
+        fill = max(0.1, min(float(EXPRESSION_FILL_RATIO), 1.0))
+        scale = max(width / ink_w, height / ink_h) * fill
+        size = max(12, round(INK_PROBE_SIZE * scale))
+        font = _load_font(size)
+        factor = size / INK_PROBE_SIZE
+        # Place the text origin so the *ink* center lands on the panel center.
+        x = round(width / 2 - dx * factor)
+        y = round(height / 2 - dy * factor)
+        draw.text((x, y), emoji, font=font, fill=EMOJI_COLOR)
+        return image
+
+    # Fallback: metrics-based fit, no cropping.
     font, bbox = _fit_emoji(draw, emoji, width, height)
 
     glyph_width = bbox[2] - bbox[0]
