@@ -92,6 +92,9 @@ DEFAULT_SETTINGS: dict = {
     "dnd": {"scheduled": False, "start": "23:00", "end": "07:00", "until_ts": 0},
     "persona": {"preset": "gentle", "pet_name": "Pip"},
     "tts": {"voice": "", "rate": ""},
+    # Half-dimensions of the simulated desk, measured as motor run-time.
+    # Length is forward/backward; width is left/right.
+    "motion_safety": {"length_seconds": 100.0, "width_seconds": 100.0},
     # Dual-camera failover (arbiter in pc/camera_failover.py). PC camera is
     # the preferred source; the Pi camera is the temporary search fallback.
     "camera_failover": {
@@ -140,6 +143,15 @@ def _load_settings() -> dict:
                         )
                     else:
                         merged[key] = value
+                # Migrate the earlier single-value square boundary without
+                # requiring users to delete data/settings.json.
+                old_motion = saved.get("motion_safety")
+                if isinstance(old_motion, dict) and "boundary_seconds" in old_motion:
+                    old_boundary = old_motion["boundary_seconds"]
+                    if "length_seconds" not in old_motion:
+                        merged["motion_safety"]["length_seconds"] = old_boundary
+                    if "width_seconds" not in old_motion:
+                        merged["motion_safety"]["width_seconds"] = old_boundary
     except Exception as e:
         logger.warning("[Console] Failed to load settings, using defaults: %s", e)
     return merged
@@ -259,6 +271,30 @@ def _validate_patch(patch: dict, current: dict) -> dict:
                 raise SettingsError("tts.rate must look like +10% / -20% (or empty)")
             tts["rate"] = rate
         out["tts"] = tts
+
+    if "motion_safety" in patch:
+        block = patch["motion_safety"]
+        if not isinstance(block, dict):
+            raise SettingsError("motion_safety must be an object")
+        motion_safety = dict(out["motion_safety"])
+        # boundary_seconds is the legacy square-setting alias.
+        if "boundary_seconds" in block:
+            block = dict(block)
+            block.setdefault("length_seconds", block["boundary_seconds"])
+            block.setdefault("width_seconds", block["boundary_seconds"])
+        for name in ("length_seconds", "width_seconds"):
+            if name not in block:
+                continue
+            try:
+                seconds = float(block[name])
+            except (TypeError, ValueError):
+                raise SettingsError(f"motion_safety.{name} must be a number")
+            if not 1.0 <= seconds <= 3600.0:
+                raise SettingsError(
+                    f"motion_safety.{name} must be between 1 and 3600"
+                )
+            motion_safety[name] = round(seconds, 3)
+        out["motion_safety"] = motion_safety
 
     if "camera_failover" in patch:
         block = patch["camera_failover"]

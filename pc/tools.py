@@ -106,7 +106,7 @@ def _result_error(result: Any) -> str:
 
 def _move_success(direction: str, requested_duration: float,
                   requested_speed: float, result: Any) -> str:
-    """Report what the firmware accepted, including any safety-budget clamp."""
+    """Report what the firmware accepted, including any edge-distance clamp."""
     if not isinstance(result, dict) or "duration" not in result:
         verb = {
             "forward": "moving forward",
@@ -124,7 +124,7 @@ def _move_success(direction: str, requested_duration: float,
         f"speed={speed}"
     )
     if remaining is not None:
-        summary += f", remaining_budget={remaining}s"
+        summary += f", remaining_to_edge={remaining}s"
     return summary
 
 
@@ -287,16 +287,14 @@ def _turn(direction: Literal["left", "right"], quarter_turns: int) -> str:
 
 
 @tool
-def turn_left(duration: float = 4.0, speed: float = 1.0) -> str:
+def turn_left() -> str:
     """Turn the robot left (rotate counterclockwise).
 
     WHEN TO USE:
     - User says "左转", "turn left", "go left".
     - Voice command explicitly requests left turn.
 
-    PARAMETERS:
-    - duration: how long to turn, in seconds. Default 4.0.
-    - speed: turn speed, 0.0 (slowest) to 1.0 (fastest). Default 1.0.
+    Uses the calibrated 90-degree turn time and fixed turn speed.
     """
     if not console_state.is_move_enabled():
         return "FAILED: movement disabled by privacy switch"
@@ -304,16 +302,14 @@ def turn_left(duration: float = 4.0, speed: float = 1.0) -> str:
 
 
 @tool
-def turn_right(duration: float = 4.0, speed: float = 1.0) -> str:
+def turn_right() -> str:
     """Turn the robot right (rotate clockwise).
 
     WHEN TO USE:
     - User says "右转", "turn right", "go right".
     - Voice command explicitly requests right turn.
 
-    PARAMETERS:
-    - duration: how long to turn, in seconds. Default 4.0.
-    - speed: turn speed, 0.0 (slowest) to 1.0 (fastest). Default 1.0.
+    Uses the calibrated 90-degree turn time and fixed turn speed.
     """
     if not console_state.is_move_enabled():
         return "FAILED: movement disabled by privacy switch"
@@ -323,8 +319,6 @@ def turn_right(duration: float = 4.0, speed: float = 1.0) -> str:
 @tool
 def turn_around(
     direction: Literal["left", "right"] = "left",
-    duration: float = 6.0,
-    speed: float = 0.8,
 ) -> str:
     """Turn 180 degrees in place using two calibrated quarter turns.
 
@@ -334,9 +328,24 @@ def turn_around(
 
     PARAMETERS:
     - direction: turn direction, either "left" or "right". Default "left".
-    - duration: how long to rotate, in seconds. Default 6.0. Without wheel
-      encoders this is time-based and must be calibrated on the real robot.
-    - speed: turn speed, 0.0 (slowest) to 1.0 (fastest). Default 0.8.
+    The duration is two calibrated 90-degree turns. Without wheel encoders,
+    MOTION_TURN_90_SECONDS must be calibrated on the real robot.
+    """
+    if not console_state.is_move_enabled():
+        return "FAILED: movement disabled by privacy switch"
+    return _turn(direction, 2)
+
+
+@tool
+def spin(direction: Literal["left", "right"] = "left") -> str:
+    """Rotate one full turn in place.
+
+    WHEN TO USE:
+    - User says "转一圈", "spin", or explicitly asks for a 360-degree turn.
+    - If the user does not specify clockwise/right, default to spinning left.
+
+    PARAMETERS:
+    - direction: spin direction, either "left" or "right". Default "left".
     """
     if not console_state.is_move_enabled():
         return "FAILED: movement disabled by privacy switch"

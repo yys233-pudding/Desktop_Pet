@@ -26,6 +26,7 @@ import re
 import time
 
 import requests
+from dotenv import load_dotenv
 from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
@@ -35,6 +36,12 @@ from pc import console_state
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+# pc.server imports this module before its own load_dotenv() call. Load the
+# repository-root file here as well so direct `python pc/server.py` startup and
+# the web console always resolve PI_BASE_URL consistently.
+_REPOSITORY_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+load_dotenv(os.path.join(_REPOSITORY_ROOT, ".env"))
 
 # ── Constants ───────────────────────────────────────────────────────────────
 
@@ -134,6 +141,17 @@ def _pi_post(endpoint: str, payload: dict, timeout: float):
     return requests.post(
         f"{_PI_BASE}{endpoint}", json=payload,
         headers=get_secret_headers(), timeout=timeout,
+    )
+
+
+def _pi_get(endpoint: str, timeout: float):
+    """Blocking GET from the Pi — always called through asyncio.to_thread."""
+    if not _PI_BASE:
+        raise requests.ConnectionError(
+            "PI_BASE_URL is not configured in the repository-root .env"
+        )
+    return requests.get(
+        f"{_PI_BASE}{endpoint}", headers=get_secret_headers(), timeout=timeout,
     )
 
 
@@ -262,6 +280,43 @@ async def post_app_settings(request: Request):
     means 'Do Not Disturb for N minutes' (0 cancels) and is applied before the rest of the patch."""
     body = await _read_json(request)
     settings = None
+    motion_result = None
+
+    # Apply safety configuration to the authoritative ESP32 before persisting
+    # it on the PC. This avoids showing a value the hardware rejected.
+    motion_block = body.get("motion_safety")
+    if isinstance(motion_block, dict) and any(
+        key in motion_block
+        for key in ("boundary_seconds", "length_seconds", "width_seconds")
+    ):
+        current_motion = console_state.get_settings().get("motion_safety", {})
+        legacy = motion_block.get("boundary_seconds")
+        try:
+            length_seconds = float(motion_block.get(
+                "length_seconds",
+                legacy if legacy is not None else current_motion.get("length_seconds", 100),
+            ))
+            width_seconds = float(motion_block.get(
+                "width_seconds",
+                legacy if legacy is not None else current_motion.get("width_seconds", 100),
+            ))
+        except (TypeError, ValueError):
+            return _err(400, "motion_safety length and width must be numbers")
+        if (
+            not 1.0 <= length_seconds <= 3600.0
+            or not 1.0 <= width_seconds <= 3600.0
+        ):
+            return _err(400, "motion_safety length and width must be between 1 and 3600")
+        motion_result, failure = await _forward_to_pi(
+            "/motion/config",
+            {
+                "length_seconds": length_seconds,
+                "width_seconds": width_seconds,
+            },
+            5,
+        )
+        if failure is not None:
+            return failure
 
     if "dnd_snooze_min" in body:
         try:
@@ -277,7 +332,25 @@ async def post_app_settings(request: Request):
         except console_state.SettingsError as e:
             return _err(400, str(e))
 
-    return {"code": 200, "settings": settings or console_state.get_settings()}
+    response = {"code": 200, "settings": settings or console_state.get_settings()}
+    if motion_result is not None:
+        response["motion"] = motion_result
+    return response
+
+
+@router.get("/app/motion/status")
+@_guarded
+async def get_app_motion_status():
+    """Proxy the Pi/ESP32 simulated position for the browser console."""
+    try:
+        response = await asyncio.to_thread(_pi_get, "/motion/status", 5)
+    except requests.RequestException as exc:
+        return _err(502, f"Pi unreachable: {exc}")
+    body = _pi_response_body(response)
+    status = getattr(response, "status_code", 200)
+    if status != 200:
+        return _err(status if 400 <= status < 600 else 502, f"Pi HTTP {status}: {body}")
+    return body
 
 
 # ── A2 / E2: decision stream ────────────────────────────────────────────────

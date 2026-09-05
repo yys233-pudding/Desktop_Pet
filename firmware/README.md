@@ -3,12 +3,13 @@
 This target drives the two TT 3–6 V gear motors through a dual H-bridge and
 accepts the same motion request used by the Pi server. It intentionally does
 not move on boot: every movement is bounded by a duration and `/stop` is
-available as an immediate halt. In addition, translation in each of the four
-boot-relative world directions has an independent 10-second cumulative budget
-per ESP32 boot. A calibrated left or right command declares how many 90-degree
-quarter turns it contains, so subsequent body-relative direction names are
-mapped through the robot's new heading. Turning itself consumes no travel
-budget.
+available as an immediate halt. The firmware also simulates a rectangular desk
+centred on the robot's boot position. Its default length and width half-limits
+are each 100 seconds of motor run time: moving toward an edge changes a signed two-dimensional
+position, while moving back restores the distance available in the opposite
+direction. A calibrated left or right command declares how many 90-degree
+quarter turns it contains, so body-relative commands are mapped through the
+robot's current heading. Turning itself does not change position.
 
 ## Hardware
 
@@ -110,23 +111,27 @@ curl -s -X POST -H "Content-Type: application/json" \
 ```
 
 `duration` is clamped to 0.1–30 s and `speed` to 0–1. Only translation
-(`forward` / `backward`) consumes the four world-direction travel budgets;
-turning in place does not. Translation is limited to the selected world
-direction's remaining boot-time budget. Stopping early charges only the time
-that actually elapsed. Once one world direction reaches 10 seconds, further
-translation toward it returns HTTP 409 (`direction_budget_exhausted`) until
-the ESP32 is reset or power-cycled. `GET /` reports used and remaining seconds
-using direction labels relative to the robot's current heading.
+(`forward` / `backward`) changes the simulated position; turning in place does
+not. Translation is clamped to the selected edge. Stopping early records only
+the time that actually elapsed. For example, with a 100-second boundary,
+forward 100 s reaches the front edge; backward 50 s moves the simulated robot
+back to +50 s, so another forward 50 s is allowed. A command that starts at an
+edge and points farther outward returns HTTP 409 (`simulated_edge_reached`).
+`GET /` reports the signed world position and remaining seconds using labels
+relative to the robot's current heading.
 
-This budget is a deterministic test/safety limit; it is not physical edge
-detection and cannot know how close the robot is to the edge of a desk.
+This is deterministic edge simulation, not physical edge detection. It cannot
+measure wheel slip or know the real distance to a desk edge. Run-time seconds
+are intentionally counted independently of the requested speed.
 
 The heading starts as `boot_forward`. A calibrated request declares
 `quarter_turns`: `1` means 90°, `2` means 180°, and `4` means 360°. After one
 completed left quarter-turn, the boot-forward budget is visible from the robot
 as its new `right` budget. A turn updates heading only after it finishes
 normally. A legacy turn with `quarter_turns: 0`, or any interrupted turn, sets
-`"heading_reliable": false`. Rebooting resets heading and all four budgets.
+`"heading_reliable": false`. Rebooting resets heading and simulated position
+to the centre. The configured boundary is retained in ESP32 non-volatile
+storage.
 
 ## Raspberry Pi USB serial protocol
 
@@ -138,6 +143,7 @@ V1 1 MOVE forward 2.000 0.800 0
 V1 2 STOP 0
 V1 3 STOP 1
 V1 4 STATUS
+V1 5 BOUNDARY 120.000 80.000
 ```
 
 The ESP32 immediately confirms an accepted, time-bounded command:
@@ -145,16 +151,19 @@ The ESP32 immediately confirms an accepted, time-bounded command:
 ```text
 OK V1 1 MOVE forward 2.000 0.800 8.000 0
 OK V1 2 STOP 0
-OK V1 4 STATUS 3 1 stop 0.000 1.000 2.000 3.000 4.000
+OK V1 4 STATUS 3 1 stop 0.000 120.000 80.000 25.000 -10.000
+OK V1 5 BOUNDARY 120.000 80.000
 ```
 
-The last two MOVE values are predicted remaining travel budget (`-1` for a
-rotation) and declared quarter turns. STATUS returns heading, reliability,
-active motion, speed, and boot-forward/right/backward/left usage. A rejected
-command returns, for example:
+The last two MOVE values are predicted remaining distance to the edge (`-1`
+for a rotation) and declared quarter turns. STATUS returns heading,
+reliability, active motion, speed, length limit, width limit,
+boot-forward-axis position and boot-right-axis position. Both `BOUNDARY`
+values accept 1–3600 seconds and are persisted. A single value is still
+accepted as a backward-compatible square. A rejected command returns, for example:
 
 ```text
-ERR V1 4 DIRECTION_BUDGET_EXHAUSTED forward
+ERR V1 6 SIMULATED_EDGE_REACHED forward
 ```
 
 The firmware caches the most recent request and response. If the Pi retries

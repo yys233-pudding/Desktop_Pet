@@ -80,7 +80,8 @@ Validation rules (implemented in `console_state.update_settings`):
 | GET | `/app` | none | Returns `pc/static/console.html` (text/html) |
 | GET | `/app/state` | none | Status overview (A1), see below |
 | GET | `/app/settings` | none | `{"settings": {...}, "personas": {"gentle": {"label": "Gentle Companion"}, "coach": {"label": "Strict Coach"}, "buddy": {"label": "Sassy Buddy"}}, "dnd_active": bool}` |
-| POST | `/app/settings` | secret | body = a **partial patch** of settings (deep merge). Special key `{"dnd_snooze_min": 60}` means "do not disturb for N minutes" (sets until_ts=now+N*60; 0 cancels). Returns `{"code":200,"settings":{...}}`; invalid values → 400 |
+| POST | `/app/settings` | secret | body = a **partial patch** of settings (deep merge). Special key `{"dnd_snooze_min": 60}` means "do not disturb for N minutes" (sets until_ts=now+N*60; 0 cancels). `{"motion_safety":{"length_seconds":120,"width_seconds":80}}` first applies the two 1–3600 s simulated-edge half-dimensions to the ESP32, then persists them. Returns `{"code":200,"settings":{...}}`; invalid values → 400 |
+| GET | `/app/motion/status` | none | Proxies the Pi/ESP32 heading, signed simulated position, configured boundary and remaining travel time in each robot-relative direction |
 | GET | `/app/decisions?limit=50` | none | `{"decisions":[record,...]}`, newest first |
 | GET | `/app/chat` | none | `{"history":[{"role","content",...},...]}` (reads server._chat_history) |
 | POST | `/app/chat/clear` | secret | Clears history and file, `{"code":200}` |

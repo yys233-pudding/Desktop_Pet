@@ -19,6 +19,7 @@
 #include <ArduinoJson.h>
 #include <WebServer.h>
 #include <WiFi.h>
+#include <Preferences.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -70,14 +71,20 @@ constexpr uint16_t PWM_MAX = (1U << PWM_RESOLUTION_BITS) - 1;
 
 constexpr float MIN_DURATION_SECONDS = 0.1f;
 constexpr float MAX_DURATION_SECONDS = 30.0f;
-// Per boot, each direction may run for at most ten seconds in total.  This is
-// a deterministic motion budget, not a physical cliff/edge sensor.
-constexpr uint32_t DIRECTION_BUDGET_MS = 10000000;
+// Simulated rectangular desk boundary. Position is measured in motor run-time
+// milliseconds from the boot location; speed deliberately does not affect it.
+// Length controls boot-forward/backward; width controls boot-left/right. Both
+// limits are configurable and persisted, while position resets on every boot.
+constexpr uint32_t DEFAULT_BOUNDARY_LENGTH_MS = 100000;
+constexpr uint32_t DEFAULT_BOUNDARY_WIDTH_MS = 100000;
+constexpr uint32_t MIN_BOUNDARY_MS = 1000;
+constexpr uint32_t MAX_BOUNDARY_MS = 3600000;
 constexpr float MIN_START_SPEED = 0.12f;
 constexpr uint32_t WIFI_CONNECT_TIMEOUT_MS = 20000;
 constexpr uint32_t WIFI_RETRY_INTERVAL_MS = 10000;
 
 WebServer server(80);
+Preferences preferences;
 const char *COLLECTED_HEADERS[] = {"X-Pet-Secret"};
 
 enum class Motion : uint8_t {
@@ -93,9 +100,12 @@ float activeSpeed = 0.0f;
 uint8_t activeQuarterTurns = 0;
 uint32_t motionStartedMs = 0;
 uint32_t motionDeadlineMs = 0;
-// Fixed world slots, clockwise from the direction faced at boot:
-// boot-forward, boot-right, boot-backward, boot-left.
-uint32_t directionUsedMs[4] = {0, 0, 0, 0};
+// Signed world position relative to the boot location. Positive values mean
+// boot-forward / boot-right; negative values mean boot-backward / boot-left.
+int32_t positionForwardMs = 0;
+int32_t positionRightMs = 0;
+uint32_t boundaryLengthMs = DEFAULT_BOUNDARY_LENGTH_MS;
+uint32_t boundaryWidthMs = DEFAULT_BOUNDARY_WIDTH_MS;
 // 0=boot-forward, 1=boot-right, 2=boot-backward, 3=boot-left.
 uint8_t headingQuarterTurns = 0;
 // A turn interrupted before its deadline may leave the physical heading
@@ -132,8 +142,8 @@ uint8_t relativeDirectionIndex(Motion direction) {
   return (headingQuarterTurns + relativeQuarterTurns) % 4;
 }
 
-int8_t travelBudgetIndex(Motion motion) {
-  // Turning in place changes heading but does not consume travel allowance.
+int8_t travelDirectionIndex(Motion motion) {
+  // Turning in place changes heading but does not change simulated position.
   if (motion != Motion::Forward && motion != Motion::Backward) return -1;
   return static_cast<int8_t>(relativeDirectionIndex(motion));
 }
@@ -156,43 +166,71 @@ void applyCompletedTurn(Motion motion, uint8_t quarterTurns) {
   }
 }
 
-uint32_t usedTravelMs(Motion motion) {
-  const int8_t index = travelBudgetIndex(motion);
-  if (index < 0) return 0;
+uint32_t activeElapsedMs() {
+  if (activeMotion == Motion::Stop || motionStartedMs == 0) return 0;
+  const uint32_t commandedMs = motionDeadlineMs - motionStartedMs;
+  const uint32_t elapsedMs = static_cast<uint32_t>(millis() - motionStartedMs);
+  return min(elapsedMs, commandedMs);
+}
 
-  uint32_t used = directionUsedMs[index];
-  if (activeMotion == motion) {
-    used += millis() - motionStartedMs;
+void applyWorldTravel(uint8_t worldIndex, int32_t elapsedMs,
+                      int32_t &forward, int32_t &right) {
+  switch (worldIndex % 4) {
+    case 0: forward += elapsedMs; break;
+    case 1: right += elapsedMs; break;
+    case 2: forward -= elapsedMs; break;
+    case 3: right -= elapsedMs; break;
   }
-  return min(used, DIRECTION_BUDGET_MS);
+}
+
+void currentPositionMs(int32_t &forward, int32_t &right) {
+  forward = positionForwardMs;
+  right = positionRightMs;
+  const int8_t index = travelDirectionIndex(activeMotion);
+  if (index >= 0) {
+    applyWorldTravel(static_cast<uint8_t>(index), activeElapsedMs(), forward, right);
+  }
+}
+
+int32_t projectedPositionMs(uint8_t worldIndex) {
+  int32_t forward = 0;
+  int32_t right = 0;
+  currentPositionMs(forward, right);
+  switch (worldIndex % 4) {
+    case 0: return forward;
+    case 1: return right;
+    case 2: return -forward;
+    case 3: return -right;
+  }
+  return 0;
+}
+
+uint32_t remainingWorldDirectionMs(uint8_t worldIndex) {
+  const int32_t projected = projectedPositionMs(worldIndex);
+  const uint32_t boundary = worldIndex % 2 == 0
+      ? boundaryLengthMs
+      : boundaryWidthMs;
+  if (projected >= static_cast<int32_t>(boundary)) return 0;
+  return static_cast<uint32_t>(static_cast<int32_t>(boundary) - projected);
 }
 
 uint32_t remainingTravelMs(Motion motion) {
-  const uint32_t used = usedTravelMs(motion);
-  return used >= DIRECTION_BUDGET_MS ? 0 : DIRECTION_BUDGET_MS - used;
-}
-
-uint32_t usedWorldDirectionMs(uint8_t worldIndex) {
-  uint32_t used = directionUsedMs[worldIndex % 4];
-  const int8_t activeIndex = travelBudgetIndex(activeMotion);
-  if (activeIndex == static_cast<int8_t>(worldIndex % 4)) {
-    used += millis() - motionStartedMs;
-  }
-  return min(used, DIRECTION_BUDGET_MS);
+  const int8_t index = travelDirectionIndex(motion);
+  if (index < 0) return 0;
+  return remainingWorldDirectionMs(static_cast<uint8_t>(index));
 }
 
 void accountActiveMotion() {
-  const int8_t index = travelBudgetIndex(activeMotion);
+  const int8_t index = travelDirectionIndex(activeMotion);
   if (index < 0) return;
 
-  const uint32_t now = millis();
-  const uint32_t elapsed = now - motionStartedMs;
-  directionUsedMs[index] = min(
-      DIRECTION_BUDGET_MS,
-      directionUsedMs[index] + elapsed);
+  const uint32_t elapsed = activeElapsedMs();
+  applyWorldTravel(
+      static_cast<uint8_t>(index), static_cast<int32_t>(elapsed),
+      positionForwardMs, positionRightMs);
   // Prevent the same interval being charged twice if another helper reads or
   // stops the active motion immediately afterwards.
-  motionStartedMs = now;
+  motionStartedMs += elapsed;
 }
 
 uint16_t speedToDuty(float speed) {
@@ -270,7 +308,7 @@ float drive(Motion motion, float speed, float durationSeconds,
   const uint32_t requestedMs = static_cast<uint32_t>(
       max(1.0f, durationSeconds * 1000.0f));
   uint32_t allowedMs = requestedMs;
-  const int8_t budgetIndex = travelBudgetIndex(motion);
+  const int8_t budgetIndex = travelDirectionIndex(motion);
   if (budgetIndex >= 0) {
     const uint32_t remainingMs = remainingTravelMs(motion);
     if (remainingMs == 0) {
@@ -352,22 +390,24 @@ void handleRoot() {
   response["heading"] = headingName();
   response["heading_quarter_turns_clockwise"] = headingQuarterTurns;
   response["heading_reliable"] = headingReliable;
-  response["direction_budget_seconds"] =
-      static_cast<float>(DIRECTION_BUDGET_MS) / 1000.0f;
-  JsonObject used = response.createNestedObject("direction_used_seconds");
+  JsonObject boundaries = response.createNestedObject("boundary_seconds");
+  boundaries["length"] = static_cast<float>(boundaryLengthMs) / 1000.0f;
+  boundaries["width"] = static_cast<float>(boundaryWidthMs) / 1000.0f;
+  int32_t forwardPosition = 0;
+  int32_t rightPosition = 0;
+  currentPositionMs(forwardPosition, rightPosition);
+  JsonObject position = response.createNestedObject("world_position_seconds");
+  position["boot_forward_axis"] = static_cast<float>(forwardPosition) / 1000.0f;
+  position["boot_right_axis"] = static_cast<float>(rightPosition) / 1000.0f;
   JsonObject remaining = response.createNestedObject("direction_remaining_seconds");
-  // These four labels describe spatial directions relative to the robot's
-  // current heading. They rotate with heading; turning itself is not charged.
+  // Labels are body-relative and rotate with heading; values describe how far
+  // the simulated position can still move toward each square boundary.
   const Motion directions[] = {
       Motion::Forward, Motion::Backward, Motion::Left, Motion::Right};
   for (const Motion direction : directions) {
-    const uint8_t worldIndex = relativeDirectionIndex(direction);
-    const uint32_t worldUsedMs = usedWorldDirectionMs(worldIndex);
-    used[motionName(direction)] =
-        static_cast<float>(worldUsedMs) / 1000.0f;
     remaining[motionName(direction)] =
-        static_cast<float>(DIRECTION_BUDGET_MS - worldUsedMs) /
-        1000.0f;
+        static_cast<float>(remainingWorldDirectionMs(
+            relativeDirectionIndex(direction))) / 1000.0f;
   }
   response["ip"] = WiFi.localIP().toString();
   String body;
@@ -422,7 +462,7 @@ void handleMove() {
   if (effectiveDuration <= 0.0f) {
     StaticJsonDocument<256> response;
     response["status"] = "error";
-    response["code"] = "direction_budget_exhausted";
+    response["code"] = "simulated_edge_reached";
     response["direction"] = motionName(motion);
     response["remaining_seconds"] = 0.0f;
     String body;
@@ -438,7 +478,7 @@ void handleMove() {
   response["duration"] = effectiveDuration;
   response["speed"] = speed;
   response["quarter_turns"] = quarterTurns;
-  if (travelBudgetIndex(motion) >= 0) {
+  if (travelDirectionIndex(motion) >= 0) {
     response["remaining_after_move_seconds"] = max(
         0.0f,
         static_cast<float>(remainingTravelMs(motion)) / 1000.0f - effectiveDuration);
@@ -549,12 +589,11 @@ void processProtocolCommand(const String &command) {
     const float effectiveDuration = drive(
         motion, speed, duration, static_cast<uint8_t>(quarterTurns));
     if (effectiveDuration <= 0.0f) {
-      sendProtocolError(
-          requestId, command, "DIRECTION_BUDGET_EXHAUSTED", direction);
+      sendProtocolError(requestId, command, "SIMULATED_EDGE_REACHED", direction);
       return;
     }
     float remainingAfterMove = -1.0f;
-    if (travelBudgetIndex(motion) >= 0) {
+    if (travelDirectionIndex(motion) >= 0) {
       remainingAfterMove = max(
           0.0f,
           static_cast<float>(remainingTravelMs(motion)) / 1000.0f -
@@ -592,16 +631,58 @@ void processProtocolCommand(const String &command) {
       sendProtocolError(requestId, command, "INVALID_ARGUMENT");
       return;
     }
+    int32_t forwardPosition = 0;
+    int32_t rightPosition = 0;
+    currentPositionMs(forwardPosition, rightPosition);
     char response[192];
     snprintf(
         response, sizeof(response),
         "OK V1 %lu STATUS %u %d %s %.3f %.3f %.3f %.3f %.3f", requestId,
         headingQuarterTurns, headingReliable ? 1 : 0,
         motionName(activeMotion), activeSpeed,
-        static_cast<float>(usedWorldDirectionMs(0)) / 1000.0f,
-        static_cast<float>(usedWorldDirectionMs(1)) / 1000.0f,
-        static_cast<float>(usedWorldDirectionMs(2)) / 1000.0f,
-        static_cast<float>(usedWorldDirectionMs(3)) / 1000.0f);
+        static_cast<float>(boundaryLengthMs) / 1000.0f,
+        static_cast<float>(boundaryWidthMs) / 1000.0f,
+        static_cast<float>(forwardPosition) / 1000.0f,
+        static_cast<float>(rightPosition) / 1000.0f);
+    sendProtocolResponse(requestId, command, response);
+    return;
+  }
+
+  if (strcmp(action, "BOUNDARY") == 0) {
+    float lengthSeconds = 0.0f;
+    float widthSeconds = 0.0f;
+    char extra[2] = {0};
+    const int fields = sscanf(command.c_str(), "%*2s %*lu %*7s %f %f %1s",
+                              &lengthSeconds, &widthSeconds, extra);
+    // One value remains accepted for compatibility and creates a square.
+    if (fields == 1) widthSeconds = lengthSeconds;
+    const uint32_t requestedLengthMs =
+        static_cast<uint32_t>(lroundf(lengthSeconds * 1000.0f));
+    const uint32_t requestedWidthMs =
+        static_cast<uint32_t>(lroundf(widthSeconds * 1000.0f));
+    if ((fields != 1 && fields != 2) ||
+        !isfinite(lengthSeconds) || !isfinite(widthSeconds) ||
+        requestedLengthMs < MIN_BOUNDARY_MS ||
+        requestedLengthMs > MAX_BOUNDARY_MS ||
+        requestedWidthMs < MIN_BOUNDARY_MS ||
+        requestedWidthMs > MAX_BOUNDARY_MS) {
+      sendProtocolError(requestId, command, "INVALID_ARGUMENT");
+      return;
+    }
+    if (requestedLengthMs != boundaryLengthMs ||
+        requestedWidthMs != boundaryWidthMs) {
+      // Do not let an in-flight command continue past a newly reduced boundary.
+      stopMotors(false);
+      boundaryLengthMs = requestedLengthMs;
+      boundaryWidthMs = requestedWidthMs;
+      preferences.putUInt("length_ms", boundaryLengthMs);
+      preferences.putUInt("width_ms", boundaryWidthMs);
+    }
+    char response[112];
+    snprintf(response, sizeof(response), "OK V1 %lu BOUNDARY %.3f %.3f",
+             requestId,
+             static_cast<float>(boundaryLengthMs) / 1000.0f,
+             static_cast<float>(boundaryWidthMs) / 1000.0f);
     sendProtocolResponse(requestId, command, response);
     return;
   }
@@ -690,13 +771,13 @@ void processSerialCommand(String command) {
   duration = constrain(duration, MIN_DURATION_SECONDS, MAX_DURATION_SECONDS);
   const float effectiveDuration = drive(motion, speed, duration, 0);
   if (effectiveDuration <= 0.0f) {
-    Serial.printf("%s budget exhausted (10.00s used since boot)\n",
+    Serial.printf("%s blocked by simulated edge\n",
                   motionName(motion));
     return;
   }
   Serial.printf("%s for %.2fs at %.2f (%.2fs remains after this move)\n",
                 motionName(motion), effectiveDuration, speed,
-                travelBudgetIndex(motion) < 0
+                travelDirectionIndex(motion) < 0
                     ? -1.0f
                     : max(0.0f,
                           static_cast<float>(remainingTravelMs(motion)) /
@@ -720,6 +801,16 @@ void setup() {
   Serial.begin(115200);
   delay(250);
   Serial.println("\nDesktop Pet ESP32 motion test");
+
+  preferences.begin("pet-motion", false);
+  const uint32_t legacyBoundary = preferences.getUInt(
+      "boundary_ms", DEFAULT_BOUNDARY_LENGTH_MS);
+  boundaryLengthMs = constrain(
+      preferences.getUInt("length_ms", legacyBoundary),
+      MIN_BOUNDARY_MS, MAX_BOUNDARY_MS);
+  boundaryWidthMs = constrain(
+      preferences.getUInt("width_ms", legacyBoundary),
+      MIN_BOUNDARY_MS, MAX_BOUNDARY_MS);
 
   pinMode(LEFT_IN1, OUTPUT);
   pinMode(LEFT_IN2, OUTPUT);

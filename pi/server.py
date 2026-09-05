@@ -83,8 +83,38 @@ _TURN_SPEED = 0.8
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    yield
-    _motion_bridge.close()
+    legacy_override = os.getenv("MOTION_BOUNDARY_SECONDS", "").strip()
+    length_override = os.getenv(
+        "MOTION_BOUNDARY_LENGTH_SECONDS", legacy_override
+    ).strip()
+    width_override = os.getenv(
+        "MOTION_BOUNDARY_WIDTH_SECONDS", legacy_override or length_override
+    ).strip()
+    if length_override or width_override:
+        try:
+            length_seconds = float(length_override or width_override)
+            width_seconds = float(width_override or length_override)
+            if (
+                not 1.0 <= length_seconds <= 3600.0
+                or not 1.0 <= width_seconds <= 3600.0
+            ):
+                raise ValueError("must be between 1 and 3600")
+            await asyncio.to_thread(
+                _motion_bridge.set_boundary, length_seconds, width_seconds
+            )
+            logger.info(
+                "[Motion] Applied .env boundary override: length=%.3fs width=%.3fs",
+                length_seconds,
+                width_seconds,
+            )
+        except (ValueError, MotionTransportError) as exc:
+            # Motion remains usable even if the optional override is invalid or
+            # the ESP32 is temporarily unavailable during Pi server startup.
+            logger.warning("[Motion] Boundary override was not applied: %s", exc)
+    try:
+        yield
+    finally:
+        _motion_bridge.close()
 
 
 # ── FastAPI Application ────────────────────────────────────────────────────
@@ -164,6 +194,22 @@ class MoveRequest(BaseModel):
 class StopRequest(BaseModel):
     emergency: bool = False
 
+class MotionBoundaryRequest(BaseModel):
+    length_seconds: float = 100.0
+    width_seconds: float = 100.0
+
+    def __init__(self, **data):
+        # Accept the previous square-boundary request during rolling upgrades.
+        legacy = data.pop("boundary_seconds", None)
+        fallback = 100.0 if legacy is None else legacy
+        length = float(data.get("length_seconds", fallback))
+        width = float(data.get("width_seconds", fallback if legacy is not None else length))
+        if not 1.0 <= length <= 3600.0 or not 1.0 <= width <= 3600.0:
+            raise ValueError("length_seconds and width_seconds must be between 1 and 3600")
+        data["length_seconds"] = length
+        data["width_seconds"] = width
+        super().__init__(**data)
+
 class ExpressionRequest(BaseModel):
     type: ExpressionName
 
@@ -183,7 +229,7 @@ def health_check():
 
 @app.get("/motion/status")
 def motion_status():
-    """Report live ESP32 heading, motion and per-direction travel budgets."""
+    """Report live ESP32 heading, simulated position and edge distances."""
     try:
         hardware = _motion_bridge.query_status()
     except MotionTransportError as exc:
@@ -199,6 +245,42 @@ def motion_status():
         "status": "ok",
         "motion": _motion_bridge.status(),
         "hardware": hardware,
+    }
+
+
+@app.post("/motion/config")
+def configure_motion_boundary(req: MotionBoundaryRequest):
+    """Update both ESP32 simulated desk dimensions and persist them."""
+    try:
+        ack = _motion_bridge.set_boundary(req.length_seconds, req.width_seconds)
+    except MotionCommandRejected as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={"code": exc.code, "message": exc.raw},
+        ) from exc
+    except MotionTransportError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "esp32_unavailable",
+                "message": str(exc),
+                "motion": _motion_bridge.status(),
+            },
+        ) from exc
+    applied_length = req.length_seconds
+    applied_width = req.width_seconds
+    if len(ack.fields) >= 2:
+        try:
+            applied_length = float(ack.fields[0])
+            applied_width = float(ack.fields[1])
+        except ValueError:
+            pass
+    return {
+        "status": "success",
+        "action": "configure_motion_boundary",
+        "length_seconds": applied_length,
+        "width_seconds": applied_width,
+        "esp32_ack": ack.raw,
     }
 
 # ── TTS Implementation ─────────────────────────────────────────────────────

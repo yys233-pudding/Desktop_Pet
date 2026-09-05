@@ -142,6 +142,51 @@ def test_settings_patch_applies_and_deep_merges(client):
     assert cs.is_voice_enabled() is False
 
 
+def test_motion_boundary_setting_reaches_pi_before_it_is_persisted(client, pi_calls):
+    resp = client.post(
+        "/app/settings",
+        json={"motion_safety": {"length_seconds": 125, "width_seconds": 75}},
+    )
+
+    assert resp.status_code == 200
+    assert pi_calls[0]["url"].endswith("/motion/config")
+    assert pi_calls[0]["json"] == {
+        "length_seconds": 125.0,
+        "width_seconds": 75.0,
+    }
+    assert resp.json()["settings"]["motion_safety"] == {
+        "length_seconds": 125.0,
+        "width_seconds": 75.0,
+    }
+    assert cs.get_settings()["motion_safety"]["width_seconds"] == 75.0
+
+
+def test_motion_status_is_proxied_from_pi(client, monkeypatch):
+    class Response:
+        status_code = 200
+        text = ""
+
+        def json(self):
+            return {
+                "status": "ok",
+                "hardware": {
+                    "boundary_seconds": {"length": 100.0, "width": 80.0},
+                    "world_position_seconds": {
+                        "boot_forward_axis": 50.0,
+                        "boot_right_axis": 0.0,
+                    },
+                    "direction_remaining_seconds": {"forward": 50.0},
+                },
+            }
+
+    monkeypatch.setattr(requests, "get", lambda *_args, **_kwargs: Response())
+
+    resp = client.get("/app/motion/status")
+
+    assert resp.status_code == 200
+    assert resp.json()["hardware"]["world_position_seconds"]["boot_forward_axis"] == 50.0
+
+
 def test_settings_rejects_invalid_time(client):
     resp = client.post("/app/settings", json={"dnd": {"start": "25:00"}})
     assert resp.status_code == 400

@@ -470,7 +470,7 @@ freeze the server. `LLM_MAX_RETRIES` (default 3) bounds the reflection loop.
 
 ### 4.3 MCP tools — full reference
 
-Pip exposes **13 MCP tools** in `pc/tools.py` as plain Python functions decorated with
+Pip exposes **15 tools** in `pc/tools.py` as plain Python functions decorated with
 `@tool`. Every tool returns a string: a success description, the spoken text, or a
 `"FAILED: <reason>"` that the agent loop treats as a recoverable error.
 
@@ -481,16 +481,17 @@ Pip exposes **13 MCP tools** in `pc/tools.py` as plain Python functions decorate
 | 3  | `noop()`                                  | Pure no-op; used to end the turn without action                           |
 | 4  | `set_expression(type)`                    | HTTP `POST /set_expression` to Pi; Pi renders emoji on `/dev/fb0`         |
 | 5  | `move_forward / backward(duration, speed)`| HTTP `POST /move` to Pi → Pi forwards HTTP `POST /move` to ESP32          |
-| 6  | `turn_left / right(duration, speed)`      | Same as `move_*`, direction = "left" / "right"                           |
-| 7  | `turn_around(direction, duration, speed)` | Calls `/move` with `direction = left/right` for the duration              |
-| 8  | `stop_robot()`                            | HTTP `POST /stop {"emergency": false}` → Pi → ESP32                      |
-| 9  | `emergency_stop()`                        | HTTP `POST /stop {"emergency": true}` → Pi → ESP32; **always** bypasses move gate |
-| 10 | `warn_user(level)`                        | HTTP `POST /warn` to Pi                                                  |
-| 11 | `comfort_user(emotion)`                   | HTTP `POST /comfort` to Pi                                               |
+| 6  | `turn_left / right()`                     | Calibrated 90° turn at the fixed turn speed                              |
+| 7  | `turn_around(direction)`                  | Calibrated 180° turn                                                       |
+| 8  | `spin(direction)`                         | Calibrated 360° turn                                                       |
+| 9  | `stop_robot()`                            | HTTP `POST /stop {"emergency": false}` → Pi → ESP32                      |
+| 10 | `emergency_stop()`                        | HTTP `POST /stop {"emergency": true}` → Pi → ESP32; **always** bypasses move gate |
+| 11 | `warn_user(level)`                        | HTTP `POST /warn` to Pi                                                  |
+| 12 | `comfort_user(emotion)`                   | HTTP `POST /comfort` to Pi                                               |
+| 13 | `execute_sequence(actions, ...)`          | Validate and run a bounded multi-step routine                            |
 
-(Tools 1–11 are the public surface; `tools.py` also defines the dual `move_backward`,
-`turn_left/right` and `turn_around` aliases that round out the 13 entries shown in
-the source.)
+Combined tool rows represent paired functions (`move_forward` / `move_backward`
+and `turn_left` / `turn_right`), bringing the registered total to 15.
 
 Four cross-cutting concerns shaped the implementation:
 

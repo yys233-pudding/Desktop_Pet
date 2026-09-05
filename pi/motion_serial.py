@@ -5,6 +5,7 @@ The wire protocol is deliberately small and line based::
     V1 <request-id> MOVE <direction> <duration-seconds> <speed> <quarter-turns>
     V1 <request-id> STOP <emergency-0-or-1>
     V1 <request-id> STATUS
+    V1 <request-id> BOUNDARY <length-seconds> <width-seconds>
 
 Every request must receive exactly one matching ``OK`` or ``ERR`` line.  The
 bridge keeps the port open so normal commands do not repeatedly reset the
@@ -243,29 +244,57 @@ class SerialMotionBridge:
     def stop(self, emergency: bool = False) -> SerialAck:
         return self._send("STOP", "1" if emergency else "0")
 
+    def set_boundary(
+        self, length_seconds: float, width_seconds: float | None = None,
+    ) -> SerialAck:
+        """Set and persist the simulated desk's two half-dimensions."""
+        length_seconds = float(length_seconds)
+        width_seconds = (
+            length_seconds if width_seconds is None else float(width_seconds)
+        )
+        if (
+            not math.isfinite(length_seconds)
+            or not math.isfinite(width_seconds)
+            or not 1.0 <= length_seconds <= 3600.0
+            or not 1.0 <= width_seconds <= 3600.0
+        ):
+            raise ValueError("boundary length and width must be between 1 and 3600")
+        return self._send(
+            "BOUNDARY", f"{length_seconds:.3f} {width_seconds:.3f}"
+        )
+
     def query_status(self) -> dict[str, Any]:
-        """Read live heading, active motion and four world travel budgets."""
+        """Read heading, simulated position and body-relative edge distances."""
         ack = self._send("STATUS", "")
-        if len(ack.fields) < 8:
+        if len(ack.fields) != 8:
             raise MotionTransportError(f"malformed STATUS ACK: {ack.raw}")
         try:
             heading = int(ack.fields[0]) % 4
             reliable = bool(int(ack.fields[1]))
             active_motion = ack.fields[2]
             speed = float(ack.fields[3])
-            world_used = [float(value) for value in ack.fields[4:8]]
+            length_boundary = float(ack.fields[4])
+            width_boundary = float(ack.fields[5])
+            forward_position = float(ack.fields[6])
+            right_position = float(ack.fields[7])
         except ValueError as exc:
             raise MotionTransportError(f"malformed STATUS ACK: {ack.raw}") from exc
 
         world_names = ("boot_forward", "boot_right", "boot_backward", "boot_left")
+        world_projection = (
+            forward_position,
+            right_position,
+            -forward_position,
+            -right_position,
+        )
         relative_offsets = {
             "forward": 0,
             "right": 1,
             "backward": 2,
             "left": 3,
         }
-        relative_used = {
-            name: world_used[(heading + offset) % 4]
+        relative_position = {
+            name: world_projection[(heading + offset) % 4]
             for name, offset in relative_offsets.items()
         }
         return {
@@ -274,11 +303,28 @@ class SerialMotionBridge:
             "heading_reliable": reliable,
             "active_motion": active_motion,
             "speed": speed,
-            "world_travel_used_seconds": dict(zip(world_names, world_used)),
-            "direction_used_seconds": relative_used,
+            "boundary_seconds": {
+                "length": length_boundary,
+                "width": width_boundary,
+            },
+            "world_position_seconds": {
+                "boot_forward_axis": forward_position,
+                "boot_right_axis": right_position,
+            },
+            "world_direction_position_seconds": dict(
+                zip(world_names, world_projection)
+            ),
+            "direction_position_seconds": relative_position,
             "direction_remaining_seconds": {
-                name: max(0.0, 10.0 - used)
-                for name, used in relative_used.items()
+                name: max(
+                    0.0,
+                    (
+                        length_boundary
+                        if (heading + offset) % 2 == 0
+                        else width_boundary
+                    ) - relative_position[name],
+                )
+                for name, offset in relative_offsets.items()
             },
             "esp32_ack": ack.raw,
         }

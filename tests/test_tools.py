@@ -66,7 +66,7 @@ def test_move_reports_effective_duration_and_remaining_budget(monkeypatch):
 
     assert result == (
         "movement accepted: direction=forward, duration=0.75s, "
-        "speed=0.8, remaining_budget=0.0s"
+        "speed=0.8, remaining_to_edge=0.0s"
     )
 
 

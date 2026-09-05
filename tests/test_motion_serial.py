@@ -91,16 +91,16 @@ def test_connection_is_reused_and_request_ids_increase():
 
 def test_esp32_error_is_exposed_without_dropping_connection():
     fake = FakeSerial([
-        b"ERR V1 1 DIRECTION_BUDGET_EXHAUSTED forward\n",
+        b"ERR V1 1 SIMULATED_EDGE_REACHED forward\n",
     ])
     bridge = bridge_for(fake)
 
     with pytest.raises(MotionCommandRejected) as caught:
         bridge.move("forward", 1, 0.8)
 
-    assert caught.value.code == "direction_budget_exhausted"
+    assert caught.value.code == "simulated_edge_reached"
     assert bridge.status()["connected"] is True
-    assert "DIRECTION_BUDGET_EXHAUSTED" in bridge.status()["last_error"]
+    assert "SIMULATED_EDGE_REACHED" in bridge.status()["last_error"]
 
 
 def test_ack_timeout_closes_connection_so_next_request_can_reconnect():
@@ -137,9 +137,9 @@ def test_lost_ack_retries_same_request_id_without_reopening_port():
     assert fake.closed is False
 
 
-def test_query_status_maps_world_budgets_to_current_heading():
+def test_query_status_maps_signed_position_to_current_heading():
     fake = FakeSerial([
-        b"OK V1 1 STATUS 3 1 stop 0.000 1.000 2.000 3.000 4.000\n",
+        b"OK V1 1 STATUS 3 1 stop 0.000 100.000 80.000 25.000 -10.000\n",
     ])
     bridge = bridge_for(fake)
 
@@ -148,12 +148,34 @@ def test_query_status_maps_world_budgets_to_current_heading():
     assert fake.writes == [b"V1 1 STATUS\n"]
     assert status["heading"] == "boot_left"
     assert status["heading_reliable"] is True
-    # After a left turn, the original boot-forward direction is to the
-    # robot's right, exactly matching the requested rotating-array behavior.
-    assert status["direction_used_seconds"] == {
-        "forward": 4.0,
-        "right": 1.0,
-        "backward": 2.0,
-        "left": 3.0,
+    assert status["boundary_seconds"] == {"length": 100.0, "width": 80.0}
+    assert status["world_position_seconds"] == {
+        "boot_forward_axis": 25.0,
+        "boot_right_axis": -10.0,
     }
-    assert status["direction_remaining_seconds"]["right"] == 9.0
+    # Facing boot-left: body forward points toward world-left (+10 projection),
+    # while body-right points toward boot-forward (+25 projection).
+    assert status["direction_position_seconds"] == {
+        "forward": 10.0,
+        "right": 25.0,
+        "backward": -10.0,
+        "left": -25.0,
+    }
+    assert status["direction_remaining_seconds"] == {
+        "forward": 70.0,
+        "right": 75.0,
+        "backward": 90.0,
+        "left": 125.0,
+    }
+
+
+def test_set_boundary_uses_protocol_and_validates_range():
+    fake = FakeSerial([b"OK V1 1 BOUNDARY 125.000 75.000\n"])
+    bridge = bridge_for(fake)
+
+    ack = bridge.set_boundary(125, 75)
+
+    assert fake.writes == [b"V1 1 BOUNDARY 125.000 75.000\n"]
+    assert ack.fields == ("125.000", "75.000")
+    with pytest.raises(ValueError, match="between 1 and 3600"):
+        bridge.set_boundary(0)

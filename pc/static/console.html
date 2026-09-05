@@ -414,6 +414,21 @@ input[type=range]:disabled{opacity:.4}
 .emo-grid button .e{font-size:27px;line-height:1}
 .emo-grid button:hover{border-color:var(--clay);color:var(--clay);background:var(--clay-soft);transform:translateY(-2px)}
 
+/* Simulated rectangular desk boundary */
+.edge-config{display:grid;grid-template-columns:minmax(220px,1fr) minmax(220px,1fr);gap:24px;align-items:center}
+.edge-map{position:relative;min-height:150px;border:4px solid var(--clay);border-radius:8px;background:var(--paper)}
+.edge-map:before,.edge-map:after{content:"";position:absolute;background:var(--line-2);opacity:.8}
+.edge-map:before{left:50%;top:12%;bottom:12%;width:1px}
+.edge-map:after{top:50%;left:8%;right:8%;height:1px}
+.edge-pet{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);font-size:24px}
+.edge-label{position:absolute;font-size:11px;color:var(--ink-3);background:var(--paper);padding:1px 5px}
+.edge-label.length{left:50%;top:-11px;transform:translateX(-50%)}
+.edge-label.width{right:-20px;top:50%;transform:translateY(-50%) rotate(90deg)}
+.edge-fields{display:flex;flex-direction:column;gap:12px}
+.edge-fields .field-row{display:grid;grid-template-columns:68px 1fr 26px;gap:8px;align-items:center}
+.edge-fields input{width:100%}
+@media(max-width:760px){.edge-config{grid-template-columns:1fr}.edge-map{min-height:130px}}
+
 /* Persona cards */
 .persona-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
 .persona{
@@ -820,6 +835,32 @@ footer .sep{margin:0 7px;opacity:.6}
               </select>
               <button class="btn clay" id="sayBtn2">🔊 Read aloud</button>
             </div>
+            <div class="dash"></div>
+            <div class="card-t">Simulated desk edge <span class="s">Length &amp; width from the boot position</span></div>
+            <div class="edge-config">
+              <div class="edge-map" aria-label="Simulated rectangular desk">
+                <span class="edge-label length">Length · front/back</span>
+                <span class="edge-label width">Width · left/right</span>
+                <span class="edge-pet">●</span>
+              </div>
+              <div class="edge-fields">
+                <div class="field-row">
+                  <label for="motionLength">Length</label>
+                  <input type="number" id="motionLength" min="1" max="3600" step="1" value="100">
+                  <span class="hint">s</span>
+                </div>
+                <div class="field-row">
+                  <label for="motionWidth">Width</label>
+                  <input type="number" id="motionWidth" min="1" max="3600" step="1" value="100">
+                  <span class="hint">s</span>
+                </div>
+                <div class="row">
+                  <button class="btn clay" id="motionBoundarySave">Apply</button>
+                  <button class="btn" id="motionBoundaryRefresh">Refresh position</button>
+                </div>
+                <div class="note" id="motionPositionStatus">Position has not been read yet.</div>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -872,7 +913,7 @@ footer .sep{margin:0 7px;opacity:.6}
           </div>
         </div>
 
-        <div class="grid g2">
+        <div class="grid">
           <div class="card">
             <div class="card-t">Eyes on you <span class="s">Dual-camera failover &amp; activity</span></div>
             <div class="row" style="justify-content:space-between">
@@ -904,6 +945,7 @@ footer .sep{margin:0 7px;opacity:.6}
               </select>
             </div>
           </div>
+
         </div>
 
         <div class="grid g2">
@@ -2344,6 +2386,51 @@ footer .sep{margin:0 7px;opacity:.6}
       });
     }
 
+    function paintMotionSettings(settings) {
+      var motion = (settings && settings.motion_safety) || {};
+      var length = U.$('motionLength'), width = U.$('motionWidth');
+      if (length && document.activeElement !== length) {
+        length.value = motion.length_seconds === undefined ? 100 : motion.length_seconds;
+      }
+      if (width && document.activeElement !== width) {
+        width.value = motion.width_seconds === undefined ? 100 : motion.width_seconds;
+      }
+    }
+
+    function paintMotionStatus(data) {
+      var h = data && data.hardware;
+      var el = U.$('motionPositionStatus');
+      if (!el) return;
+      if (!h) { el.textContent = 'Motion status is unavailable.'; return; }
+      var bounds = h.boundary_seconds || {};
+      if (U.$('motionLength') && document.activeElement !== U.$('motionLength')) {
+        U.$('motionLength').value = bounds.length === undefined ? 100 : bounds.length;
+      }
+      if (U.$('motionWidth') && document.activeElement !== U.$('motionWidth')) {
+        U.$('motionWidth').value = bounds.width === undefined ? 100 : bounds.width;
+      }
+      var p = h.world_position_seconds || {};
+      var r = h.direction_remaining_seconds || {};
+      el.textContent = 'Position: length axis ' + Number(p.boot_forward_axis || 0).toFixed(1) +
+        ' s, width axis ' + Number(p.boot_right_axis || 0).toFixed(1) +
+        ' s · remaining F/R/B/L: ' +
+        ['forward', 'right', 'backward', 'left'].map(function (k) {
+          return Number(r[k] || 0).toFixed(1);
+        }).join(' / ') + ' s';
+    }
+
+    function loadMotion() {
+      return Promise.all([
+        API.get('/app/settings').then(function (data) {
+          if (data && data.settings) {
+            Store.settings = data.settings;
+            paintMotionSettings(data.settings);
+          }
+        }),
+        API.get('/app/motion/status').then(paintMotionStatus)
+      ]);
+    }
+
     return {
       init: function () {
         // B3 d-pad
@@ -2393,7 +2480,30 @@ footer .sep{margin:0 7px;opacity:.6}
           Nav.mods.diary.say({ text: t, tone: U.$('sayTone2').value }, 'It read your line out loud')
             .then(function () { U.$('sayText2').value = ''; }, function () {});
         });
-      }
+
+        U.$('motionBoundarySave').addEventListener('click', function () {
+          var length = Number(U.$('motionLength').value);
+          var width = Number(U.$('motionWidth').value);
+          if (length < 1 || length > 3600 || width < 1 || width > 3600) {
+            U.toast('Length and width must each be between 1 and 3600 seconds', 'err');
+            return;
+          }
+          API.post('/app/settings', {
+            motion_safety: { length_seconds: length, width_seconds: width }
+          }).then(function (res) {
+            if (res && res.settings) {
+              Store.settings = res.settings;
+              paintMotionSettings(res.settings);
+            }
+            U.toast('Simulated desk dimensions updated', 'ok');
+            return API.get('/app/motion/status').then(paintMotionStatus);
+          }).catch(function () {});
+        });
+        U.$('motionBoundaryRefresh').addEventListener('click', function () {
+          loadMotion().catch(function () {});
+        });
+      },
+      enter: function () { loadMotion().catch(function () {}); }
     };
   })();
 

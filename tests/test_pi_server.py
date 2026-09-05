@@ -35,6 +35,35 @@ def test_motion_status_reads_live_esp32_state(monkeypatch):
     assert response.json()["hardware"]["heading"] == "boot_left"
     assert response.json()["hardware"]["direction_remaining_seconds"]["right"] == 9.0
 
+
+def test_motion_boundary_configuration_is_forwarded_to_esp32(monkeypatch):
+    class Bridge:
+        def set_boundary(self, length, width):
+            assert (length, width) == (125.0, 75.0)
+            return SerialAck(
+                7, "BOUNDARY", ("125.000", "75.000"),
+                "OK V1 7 BOUNDARY 125.000 75.000",
+            )
+
+    monkeypatch.setattr(pi_server, "_motion_bridge", Bridge())
+
+    response = client.post(
+        "/motion/config", json={"length_seconds": 125, "width_seconds": 75}
+    )
+
+    assert response.status_code == 200
+    assert response.json()["length_seconds"] == 125.0
+    assert response.json()["width_seconds"] == 75.0
+    assert response.json()["esp32_ack"] == "OK V1 7 BOUNDARY 125.000 75.000"
+
+
+@pytest.mark.parametrize("seconds", (0, 3601))
+def test_motion_boundary_rejects_out_of_range_values(seconds):
+    response = client.post(
+        "/motion/config", json={"length_seconds": seconds, "width_seconds": 100}
+    )
+    assert response.status_code == 422
+
 import subprocess
 
 def _has_espeak() -> bool:

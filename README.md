@@ -375,7 +375,7 @@ call.
 
 ## 5. MCP Tools — Implementation Approach
 
-Pip exposes **13 MCP tools** via LangGraph `@tool` decorators in `pc/tools.py`. Every
+Pip exposes **15 tools** via LangGraph `@tool` decorators in `pc/tools.py`. Every
 tool is a thin Python function that returns a string (success message, `"FAILED: …"`
 error, or spoken text). The agent loop interprets the return and decides whether to
 loop or finish.
@@ -387,12 +387,14 @@ loop or finish.
 | `noop()`                                  | Pure no-op; used to end the turn without action                           |
 | `set_expression(type)`                    | HTTP `POST /set_expression` to Pi; Pi renders emoji on `/dev/fb0`         |
 | `move_forward / backward(duration, speed)`| HTTP `POST /move` to Pi → Pi forwards HTTP `POST /move` to ESP32          |
-| `turn_left / right(duration, speed)`      | Same as `move_*`, direction = "left" / "right"                           |
-| `turn_around(direction, duration, speed)` | Calls `/move` with `direction = left/right` for the duration              |
+| `turn_left / right()`                     | Calibrated 90° turn at the fixed turn speed                              |
+| `turn_around(direction)`                  | Calibrated 180° turn                                                       |
+| `spin(direction)`                         | Calibrated 360° turn                                                       |
 | `stop_robot()`                            | HTTP `POST /stop {"emergency": false}` → Pi → ESP32                      |
 | `emergency_stop()`                        | HTTP `POST /stop {"emergency": true}` → Pi → ESP32; **always** bypasses move gate |
 | `warn_user(level)`                        | HTTP `POST /warn` to Pi                                                  |
 | `comfort_user(emotion)`                   | HTTP `POST /comfort` to Pi                                               |
+| `execute_sequence(actions, ...)`          | Validate and run a bounded multi-step routine in the background          |
 
 ### 5.1 Implementation cross-cutting concerns
 
