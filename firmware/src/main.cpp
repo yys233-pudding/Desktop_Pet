@@ -538,9 +538,10 @@ void sendProtocolError(unsigned long requestId, const String &command,
 // non-blocking and is enforced by loop().
 void processProtocolCommand(const String &command) {
   char protocol[3] = {0};
-  char action[8] = {0};
+  // Longest V1 action is "BOUNDARY" (8 characters), plus the terminator.
+  char action[9] = {0};
   unsigned long requestId = 0;
-  if (sscanf(command.c_str(), "%2s %lu %7s", protocol, &requestId, action) != 3 ||
+  if (sscanf(command.c_str(), "%2s %lu %8s", protocol, &requestId, action) != 3 ||
       strcmp(protocol, "V1") != 0) {
     sendProtocolError(requestId, command, "MALFORMED_COMMAND");
     return;
@@ -564,7 +565,7 @@ void processProtocolCommand(const String &command) {
     float speed = 0.0f;
     int quarterTurns = 0;
     const int fields = sscanf(command.c_str(),
-                              "%*2s %*lu %*7s %9s %f %f %d %1s",
+                              "%*2s %*lu %*8s %9s %f %f %d %1s",
                               direction, &duration, &speed, &quarterTurns, extra);
     if (fields != 4 || !isfinite(duration) || !isfinite(speed) ||
         duration < MIN_DURATION_SECONDS || duration > MAX_DURATION_SECONDS ||
@@ -610,7 +611,7 @@ void processProtocolCommand(const String &command) {
   if (strcmp(action, "STOP") == 0) {
     int emergency = 0;
     char extra[2] = {0};
-    const int fields = sscanf(command.c_str(), "%*2s %*lu %*7s %d %1s",
+    const int fields = sscanf(command.c_str(), "%*2s %*lu %*8s %d %1s",
                               &emergency, extra);
     if (fields != 1 || (emergency != 0 && emergency != 1)) {
       sendProtocolError(requestId, command, "INVALID_ARGUMENT");
@@ -627,7 +628,7 @@ void processProtocolCommand(const String &command) {
     char extra[2] = {0};
     // With no trailing token sscanf() may return EOF (-1), which is valid
     // here. Reject only when the final %s conversion actually matched.
-    if (sscanf(command.c_str(), "%*2s %*lu %*7s %1s", extra) > 0) {
+    if (sscanf(command.c_str(), "%*2s %*lu %*8s %1s", extra) > 0) {
       sendProtocolError(requestId, command, "INVALID_ARGUMENT");
       return;
     }
@@ -652,7 +653,7 @@ void processProtocolCommand(const String &command) {
     float lengthSeconds = 0.0f;
     float widthSeconds = 0.0f;
     char extra[2] = {0};
-    const int fields = sscanf(command.c_str(), "%*2s %*lu %*7s %f %f %1s",
+    const int fields = sscanf(command.c_str(), "%*2s %*lu %*8s %f %f %1s",
                               &lengthSeconds, &widthSeconds, extra);
     // One value remains accepted for compatibility and creates a square.
     if (fields == 1) widthSeconds = lengthSeconds;
