@@ -28,7 +28,7 @@ EMOJI_COLOR = (255, 255, 255)
 
 # Let every expression use almost the entire panel. Keep a small 2% margin to
 # avoid clipping antialiased pixels at the bezel.
-EXPRESSION_FILL_RATIO = 0.96
+EXPRESSION_FILL_RATIO = 1.00
 
 # Keep the emoji characters already proven by test_touch wherever the
 # expression names overlap. ``warning`` reuses its fear emoji; ``tired`` is
