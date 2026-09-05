@@ -150,6 +150,14 @@ def _write_image_to_fb(image: Image.Image) -> None:
     """Write one complete image to the configured framebuffer device."""
     frame = _encode_rgb565(image)
     try:
+        fb_size = os.path.getsize(FB_DEVICE)
+    except OSError as exc:
+        raise DisplayError(f"cannot stat framebuffer {FB_DEVICE}: {exc}") from exc
+    if fb_size < len(frame):
+        raise DisplayError(
+            f"framebuffer {FB_DEVICE} too small: {fb_size} bytes, need {len(frame)}"
+        )
+    try:
         with open(FB_DEVICE, "r+b", buffering=0) as framebuffer:
             screen = mmap.mmap(
                 framebuffer.fileno(),

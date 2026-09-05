@@ -231,7 +231,7 @@ def set_expression(type: ExpressionName) -> str:
 
 
 @tool
-def move_forward(duration: float = 3.0, speed: float = 1.0) -> str:
+def move_forward(duration: float = 2.0, speed: float = 0.8) -> str:
     """Move the robot forward on the desk.
 
     WHEN TO USE:
@@ -239,8 +239,8 @@ def move_forward(duration: float = 3.0, speed: float = 1.0) -> str:
     - Voice command explicitly requests forward movement.
 
     PARAMETERS:
-    - duration: how long to move, in seconds. Default 3.0.
-    - speed: movement speed, 0.0 (slowest) to 1.0 (fastest). Default 1.0.
+    - duration: how long to move, in seconds. Default 2.0.
+    - speed: movement speed, 0.0 (slowest) to 1.0 (fastest). Default 0.8.
     """
     if not console_state.is_move_enabled():
         return "FAILED: movement disabled by privacy switch"
@@ -250,7 +250,7 @@ def move_forward(duration: float = 3.0, speed: float = 1.0) -> str:
 
 
 @tool
-def move_backward(duration: float = 3.0, speed: float = 1.0) -> str:
+def move_backward(duration: float = 2.0, speed: float = 0.8) -> str:
     """Move the robot backward on the desk.
 
     WHEN TO USE:
@@ -258,8 +258,8 @@ def move_backward(duration: float = 3.0, speed: float = 1.0) -> str:
     - Voice command explicitly requests backward movement.
 
     PARAMETERS:
-    - duration: how long to move, in seconds. Default 3.0.
-    - speed: movement speed, 0.0 (slowest) to 1.0 (fastest). Default 1.0.
+    - duration: how long to move, in seconds. Default 2.0.
+    - speed: movement speed, 0.0 (slowest) to 1.0 (fastest). Default 0.8.
     """
     if not console_state.is_move_enabled():
         return "FAILED: movement disabled by privacy switch"
@@ -337,6 +337,18 @@ def turn_around(
     - duration: how long to rotate, in seconds. Default 6.0. Without wheel
       encoders this is time-based and must be calibrated on the real robot.
     - speed: turn speed, 0.0 (slowest) to 1.0 (fastest). Default 0.8.
+    """
+    if not console_state.is_move_enabled():
+        return "FAILED: movement disabled by privacy switch"
+    return _turn(direction, 2)
+
+
+@tool
+def spin(direction: Literal["left", "right"] = "left") -> str:
+    """Rotate one complete 360-degree circle in place.
+
+    Use for "转一圈", "原地转圈", "spin", or "full circle". Duration is four
+    times MOTION_TURN_90_SECONDS and speed is fixed at 0.8.
     """
     if not console_state.is_move_enabled():
         return "FAILED: movement disabled by privacy switch"
