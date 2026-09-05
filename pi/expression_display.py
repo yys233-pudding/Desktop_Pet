@@ -220,7 +220,11 @@ def _write_image_to_fb(image: Image.Image) -> None:
         fb_size = os.path.getsize(FB_DEVICE)
     except OSError as exc:
         raise DisplayError(f"cannot stat framebuffer {FB_DEVICE}: {exc}") from exc
-    if fb_size < len(frame):
+    # Device nodes like /dev/fb0 report st_size 0 — they have no meaningful
+    # "file length", so only enforce the capacity check on real files (tests
+    # and image dumps).  For a device, a genuine size problem still surfaces
+    # from mmap/write below.
+    if 0 < fb_size < len(frame):
         raise DisplayError(
             f"framebuffer {FB_DEVICE} too small: {fb_size} bytes, need {len(frame)}"
         )

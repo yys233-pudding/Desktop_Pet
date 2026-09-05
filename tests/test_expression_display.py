@@ -111,6 +111,23 @@ def test_short_framebuffer_raises_display_error(tmp_path, monkeypatch, rgb_test_
         display._write_image_to_fb(rgb_test_image)
 
 
+def test_device_node_reporting_zero_size_is_written_anyway(
+    tmp_path, monkeypatch, rgb_test_image
+):
+    framebuffer = tmp_path / "fb0"
+    framebuffer.write_bytes(b"\xcc" * 8)
+    monkeypatch.setattr(display, "FB_DEVICE", str(framebuffer))
+    # Character devices such as /dev/fb0 report st_size 0; the capacity check
+    # must not reject them.
+    monkeypatch.setattr(display.os.path, "getsize", lambda _path: 0)
+
+    display._write_image_to_fb(rgb_test_image)
+
+    assert framebuffer.read_bytes() == bytes.fromhex(
+        "00 f8 e0 07 1f 00 ff ff"
+    )
+
+
 def test_read_width_height_accepts_framebuffer_sysfs_format(tmp_path, monkeypatch):
     virtual_size = tmp_path / "virtual_size"
     virtual_size.write_text("240,240\n", encoding="utf-8")
