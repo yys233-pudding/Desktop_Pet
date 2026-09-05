@@ -420,13 +420,27 @@ input[type=range]:disabled{opacity:.4}
 .edge-map:before,.edge-map:after{content:"";position:absolute;background:var(--line-2);opacity:.8}
 .edge-map:before{left:50%;top:12%;bottom:12%;width:1px}
 .edge-map:after{top:50%;left:8%;right:8%;height:1px}
-.edge-pet{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);font-size:24px}
+.edge-pet{
+  position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);font-size:24px;
+  transition:left .28s ease,top .28s ease;z-index:2;
+}
 .edge-label{position:absolute;font-size:11px;color:var(--ink-3);background:var(--paper);padding:1px 5px}
 .edge-label.length{left:50%;top:-11px;transform:translateX(-50%)}
 .edge-label.width{right:-20px;top:50%;transform:translateY(-50%) rotate(90deg)}
 .edge-fields{display:flex;flex-direction:column;gap:12px}
 .edge-fields .field-row{display:grid;grid-template-columns:68px 1fr 26px;gap:8px;align-items:center}
 .edge-fields input{width:100%}
+.motion-status{display:flex;flex-direction:column;gap:8px}
+.motion-position-copy{line-height:1.45}
+.edge-remaining{display:flex;flex-wrap:wrap;gap:7px;align-items:center}
+.edge-remaining-label{font-size:11px;color:var(--ink-3);margin-right:2px}
+.edge-remaining-pill{
+  display:inline-flex;align-items:baseline;gap:4px;padding:5px 9px;border-radius:999px;
+  border:1.5px solid var(--clay-line);background:var(--clay-soft);color:var(--ink-2);
+  font-size:11px;white-space:nowrap;
+}
+.edge-remaining-pill strong{font-family:var(--mono);font-size:14px;color:var(--clay)}
+.edge-remaining-pill small{font-size:10px;color:var(--ink-3)}
 @media(max-width:760px){.edge-config{grid-template-columns:1fr}.edge-map{min-height:130px}}
 
 /* Persona cards */
@@ -841,7 +855,7 @@ footer .sep{margin:0 7px;opacity:.6}
               <div class="edge-map" aria-label="Simulated rectangular desk">
                 <span class="edge-label length">Length · front/back</span>
                 <span class="edge-label width">Width · left/right</span>
-                <span class="edge-pet">●</span>
+                <span class="edge-pet" id="edgePet" aria-label="Current simulated position">●</span>
               </div>
               <div class="edge-fields">
                 <div class="field-row">
@@ -858,7 +872,16 @@ footer .sep{margin:0 7px;opacity:.6}
                   <button class="btn clay" id="motionBoundarySave">Apply</button>
                   <button class="btn" id="motionBoundaryRefresh">Refresh position</button>
                 </div>
-                <div class="note" id="motionPositionStatus">Position has not been read yet.</div>
+                <div class="motion-status" id="motionPositionStatus">
+                  <div class="note motion-position-copy" id="motionPositionAxes">Position has not been read yet.</div>
+                  <div class="edge-remaining" aria-label="Remaining movement time by direction">
+                    <span class="edge-remaining-label">Remaining</span>
+                    <span class="edge-remaining-pill">Front <strong id="remainingForward">--</strong><small>s</small></span>
+                    <span class="edge-remaining-pill">Right <strong id="remainingRight">--</strong><small>s</small></span>
+                    <span class="edge-remaining-pill">Back <strong id="remainingBackward">--</strong><small>s</small></span>
+                    <span class="edge-remaining-pill">Left <strong id="remainingLeft">--</strong><small>s</small></span>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
@@ -2377,6 +2400,7 @@ footer .sep{margin:0 7px;opacity:.6}
    *  Page 2 — Remote (B3 direction / B4 expressions / B5 read-aloud)
    * ================================================================== */
   Nav.mods.remote = (function () {
+    var motionWatchGeneration = 0;
 
     function control(body, okMsg) {
       return API.post('/app/control', body, { timeout: 12000 }).then(function (res) {
@@ -2399,9 +2423,17 @@ footer .sep{margin:0 7px;opacity:.6}
 
     function paintMotionStatus(data) {
       var h = data && data.hardware;
-      var el = U.$('motionPositionStatus');
-      if (!el) return;
-      if (!h) { el.textContent = 'Motion status is unavailable.'; return; }
+      var axes = U.$('motionPositionAxes');
+      var pet = U.$('edgePet');
+      if (!axes) return;
+      if (!h) {
+        axes.textContent = 'Motion status is unavailable.';
+        ['Forward', 'Right', 'Backward', 'Left'].forEach(function (name) {
+          U.text('remaining' + name, '--');
+        });
+        if (pet) { pet.style.left = '50%'; pet.style.top = '50%'; }
+        return;
+      }
       var bounds = h.boundary_seconds || {};
       if (U.$('motionLength') && document.activeElement !== U.$('motionLength')) {
         U.$('motionLength').value = bounds.length === undefined ? 100 : bounds.length;
@@ -2411,12 +2443,28 @@ footer .sep{margin:0 7px;opacity:.6}
       }
       var p = h.world_position_seconds || {};
       var r = h.direction_remaining_seconds || {};
-      el.textContent = 'Position: length axis ' + Number(p.boot_forward_axis || 0).toFixed(1) +
-        ' s, width axis ' + Number(p.boot_right_axis || 0).toFixed(1) +
-        ' s · remaining F/R/B/L: ' +
-        ['forward', 'right', 'backward', 'left'].map(function (k) {
-          return Number(r[k] || 0).toFixed(1);
-        }).join(' / ') + ' s';
+      var forwardPosition = Number(p.boot_forward_axis || 0);
+      var rightPosition = Number(p.boot_right_axis || 0);
+      var lengthBoundary = Number(bounds.length || 0);
+      var widthBoundary = Number(bounds.width || 0);
+      axes.textContent = 'Position: length axis ' + forwardPosition.toFixed(1) +
+        ' s, width axis ' + rightPosition.toFixed(1) + ' s';
+
+      ['forward', 'right', 'backward', 'left'].forEach(function (name) {
+        var label = name.charAt(0).toUpperCase() + name.slice(1);
+        U.text('remaining' + label, Number(r[name] || 0).toFixed(1));
+      });
+
+      // Each configured dimension is the travel time from the boot position
+      // to either edge. Map that -1..1 range into the visible desk rectangle.
+      if (pet) {
+        var xRatio = widthBoundary > 0 ? rightPosition / widthBoundary : 0;
+        var yRatio = lengthBoundary > 0 ? forwardPosition / lengthBoundary : 0;
+        xRatio = Math.max(-1, Math.min(1, xRatio));
+        yRatio = Math.max(-1, Math.min(1, yRatio));
+        pet.style.left = (50 + xRatio * 46) + '%';
+        pet.style.top = (50 - yRatio * 46) + '%';
+      }
     }
 
     function loadMotion() {
@@ -2429,6 +2477,20 @@ footer .sep{margin:0 7px;opacity:.6}
         }),
         API.get('/app/motion/status').then(paintMotionStatus)
       ]);
+    }
+
+    function watchMotion(durationSeconds) {
+      var generation = ++motionWatchGeneration;
+      var endAt = Date.now() + Math.max(0, Number(durationSeconds) || 0) * 1000 + 350;
+
+      function tick() {
+        API.get('/app/motion/status').then(paintMotionStatus).catch(function () {}).then(function () {
+          if (generation === motionWatchGeneration && Date.now() < endAt) {
+            setTimeout(tick, 400);
+          }
+        });
+      }
+      tick();
     }
 
     return {
@@ -2444,7 +2506,14 @@ footer .sep{margin:0 7px;opacity:.6}
               body.speed = Number(spd.value);
               body.duration = Math.max(0.2, Number(dur.value) || 2);
             }
-            control(body, (b.title || action) + ' ✔').catch(function (err) {
+            control(body, (b.title || action) + ' ✔').then(function () {
+              if (action === 'stop') {
+                ++motionWatchGeneration;
+                loadMotion().catch(function () {});
+              } else {
+                watchMotion(body.duration);
+              }
+            }).catch(function (err) {
               if (err && err.status === 403) U.toast('“You may roam the desk” is switched off (diary page, right rail)', 'err');
             });
           });
