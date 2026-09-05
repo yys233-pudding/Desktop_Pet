@@ -60,7 +60,7 @@ constexpr uint8_t DRIVER_STBY = 13;  // TB6612 STBY
 // shows that forward makes one wheel run backward, change that motor's flag.
 constexpr bool LEFT_MOTOR_INVERTED = false;
 constexpr bool RIGHT_MOTOR_INVERTED = true;
-constexpr float LEFT_SPEED_SCALE = 0.7f;
+constexpr float LEFT_SPEED_SCALE = 1.0f;
 constexpr float RIGHT_SPEED_SCALE = 1.0f;
 
 constexpr uint8_t LEFT_PWM_CHANNEL = 0;
