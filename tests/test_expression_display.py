@@ -57,6 +57,25 @@ def test_render_expression_draws_only_one_centered_emoji(monkeypatch):
     assert text_calls[0][2]["fill"] == display.EMOJI_COLOR
 
 
+def test_all_expressions_use_96_percent_of_the_screen(monkeypatch):
+    requested_sizes = []
+
+    class RecordingDraw:
+        def textbbox(self, _position, _text, font):
+            return (0, 0, font, font)
+
+        def text(self, _position, _text, **_kwargs):
+            pass
+
+    monkeypatch.setattr(display.ImageDraw, "Draw", lambda _image: RecordingDraw())
+    monkeypatch.setattr(display, "_load_font", lambda size: requested_sizes.append(size) or size)
+
+    for expression in EXPECTED_EMOJI:
+        requested_sizes.clear()
+        display.render_expression(expression, 240, 240)
+        assert requested_sizes[0] == 230  # 96% of 240, rounded down by int().
+
+
 def test_encode_rgb565_is_row_major_little_endian(rgb_test_image):
     assert display._encode_rgb565(rgb_test_image) == bytes.fromhex(
         "00 f8 e0 07 1f 00 ff ff"
