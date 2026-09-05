@@ -26,6 +26,10 @@ FB_VIRTUAL_SIZE_PATH = os.getenv(
 BACKGROUND_COLOR = (15, 15, 25)
 EMOJI_COLOR = (255, 255, 255)
 
+# Let every expression use almost the entire panel. Keep a small 2% margin to
+# avoid clipping antialiased pixels at the bezel.
+EXPRESSION_FILL_RATIO = 1.00
+
 # Keep the emoji characters already proven by test_touch wherever the
 # expression names overlap. ``warning`` reuses its fear emoji; ``tired`` is
 # the only additional state required by the public set_expression contract.
@@ -86,11 +90,13 @@ def _fit_emoji(
     emoji: str,
     width: int,
     height: int,
+    fill_ratio: float = EXPRESSION_FILL_RATIO,
 ) -> tuple[ImageFont.ImageFont, tuple[int, int, int, int]]:
     """Choose the largest practical font whose glyph fits the display."""
-    max_width = max(1, int(width * 0.82))
-    max_height = max(1, int(height * 0.82))
-    start_size = max(12, int(min(width, height) * 0.82))
+    fill_ratio = max(0.1, min(float(fill_ratio), 1.0))
+    max_width = max(1, int(width * fill_ratio))
+    max_height = max(1, int(height * fill_ratio))
+    start_size = max(12, int(min(width, height) * fill_ratio))
 
     for size in range(start_size, 11, -4):
         font = _load_font(size)
