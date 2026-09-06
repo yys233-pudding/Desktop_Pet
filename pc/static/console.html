@@ -424,7 +424,7 @@ input[type=range]:disabled{opacity:.4}
   position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
   width:12px;height:12px;border-radius:50%;font-size:0;background:var(--red);
   box-shadow:0 0 0 3px var(--paper),0 2px 5px rgba(180,48,47,.38);
-  transition:left .28s ease,top .28s ease;z-index:2;
+  transition:left .42s linear,top .42s linear;z-index:2;
 }
 .edge-label{position:absolute;font-size:11px;color:var(--ink-3);background:var(--paper);padding:1px 5px}
 .edge-label.length{left:50%;top:-11px;transform:translateX(-50%)}
@@ -840,7 +840,7 @@ footer .sep{margin:0 7px;opacity:.6}
             <div class="row">
               <label class="hint">Duration</label>
               <input type="number" id="dur" value="2" min="0.2" max="10" step="0.2" style="width:86px">
-              <span class="hint">s</span>
+              <span class="hint">s · ≈ <strong id="durCm">6.0</strong> cm</span>
             </div>
             <div class="note">Movement is gated by the “You may roam the desk” switch; stop and emergency stop always pass.</div>
           </div>
@@ -871,13 +871,13 @@ footer .sep{margin:0 7px;opacity:.6}
               <div class="edge-fields">
                 <div class="field-row">
                   <label for="motionLength">Length</label>
-                  <input type="number" id="motionLength" min="1" max="3600" step="1" value="100">
-                  <span class="hint">s</span>
+                  <input type="number" id="motionLength" min="3" max="10800" step="1" value="300">
+                  <span class="hint">cm</span>
                 </div>
                 <div class="field-row">
                   <label for="motionWidth">Width</label>
-                  <input type="number" id="motionWidth" min="1" max="3600" step="1" value="100">
-                  <span class="hint">s</span>
+                  <input type="number" id="motionWidth" min="3" max="10800" step="1" value="300">
+                  <span class="hint">cm</span>
                 </div>
                 <div class="row">
                   <button class="btn clay" id="motionBoundarySave">Apply</button>
@@ -885,12 +885,12 @@ footer .sep{margin:0 7px;opacity:.6}
                 </div>
                 <div class="motion-status" id="motionPositionStatus">
                   <div class="note motion-position-copy" id="motionPositionAxes">Position has not been read yet.</div>
-                  <div class="edge-remaining" aria-label="Remaining movement time by direction">
+                  <div class="edge-remaining" aria-label="Remaining distance by direction">
                     <span class="edge-remaining-label">Remaining</span>
-                    <span class="edge-remaining-pill">Front <strong id="remainingForward">--</strong><small>s</small></span>
-                    <span class="edge-remaining-pill">Right <strong id="remainingRight">--</strong><small>s</small></span>
-                    <span class="edge-remaining-pill">Back <strong id="remainingBackward">--</strong><small>s</small></span>
-                    <span class="edge-remaining-pill">Left <strong id="remainingLeft">--</strong><small>s</small></span>
+                    <span class="edge-remaining-pill">Front <strong id="remainingForward">--</strong><small>cm</small></span>
+                    <span class="edge-remaining-pill">Right <strong id="remainingRight">--</strong><small>cm</small></span>
+                    <span class="edge-remaining-pill">Back <strong id="remainingBackward">--</strong><small>cm</small></span>
+                    <span class="edge-remaining-pill">Left <strong id="remainingLeft">--</strong><small>cm</small></span>
                   </div>
                 </div>
               </div>
@@ -2412,6 +2412,7 @@ footer .sep{margin:0 7px;opacity:.6}
    * ================================================================== */
   Nav.mods.remote = (function () {
     var motionWatchGeneration = 0;
+    var EDGE_CM_PER_SECOND = 3;
 
     function control(body, okMsg) {
       return API.post('/app/control', body, { timeout: 12000 }).then(function (res) {
@@ -2425,10 +2426,12 @@ footer .sep{margin:0 7px;opacity:.6}
       var motion = (settings && settings.motion_safety) || {};
       var length = U.$('motionLength'), width = U.$('motionWidth');
       if (length && document.activeElement !== length) {
-        length.value = motion.length_seconds === undefined ? 100 : motion.length_seconds;
+        length.value = motion.length_seconds === undefined ? 300 :
+          Number(motion.length_seconds) * EDGE_CM_PER_SECOND;
       }
       if (width && document.activeElement !== width) {
-        width.value = motion.width_seconds === undefined ? 100 : motion.width_seconds;
+        width.value = motion.width_seconds === undefined ? 300 :
+          Number(motion.width_seconds) * EDGE_CM_PER_SECOND;
       }
     }
 
@@ -2447,10 +2450,12 @@ footer .sep{margin:0 7px;opacity:.6}
       }
       var bounds = h.boundary_seconds || {};
       if (U.$('motionLength') && document.activeElement !== U.$('motionLength')) {
-        U.$('motionLength').value = bounds.length === undefined ? 100 : bounds.length;
+        U.$('motionLength').value = bounds.length === undefined ? 300 :
+          Number(bounds.length) * EDGE_CM_PER_SECOND;
       }
       if (U.$('motionWidth') && document.activeElement !== U.$('motionWidth')) {
-        U.$('motionWidth').value = bounds.width === undefined ? 100 : bounds.width;
+        U.$('motionWidth').value = bounds.width === undefined ? 300 :
+          Number(bounds.width) * EDGE_CM_PER_SECOND;
       }
       var p = h.world_position_seconds || {};
       var r = h.direction_remaining_seconds || {};
@@ -2458,12 +2463,14 @@ footer .sep{margin:0 7px;opacity:.6}
       var rightPosition = Number(p.boot_right_axis || 0);
       var lengthBoundary = Number(bounds.length || 0);
       var widthBoundary = Number(bounds.width || 0);
-      axes.textContent = 'Position: length axis ' + forwardPosition.toFixed(1) +
-        ' s, width axis ' + rightPosition.toFixed(1) + ' s';
+      axes.textContent = 'Position: length axis ' +
+        (forwardPosition * EDGE_CM_PER_SECOND).toFixed(1) + ' cm, width axis ' +
+        (rightPosition * EDGE_CM_PER_SECOND).toFixed(1) + ' cm';
 
       ['forward', 'right', 'backward', 'left'].forEach(function (name) {
         var label = name.charAt(0).toUpperCase() + name.slice(1);
-        U.text('remaining' + label, Number(r[name] || 0).toFixed(1));
+        U.text('remaining' + label,
+          (Number(r[name] || 0) * EDGE_CM_PER_SECOND).toFixed(1));
       });
 
       // Each configured dimension is the travel time from the boot position
@@ -2509,6 +2516,12 @@ footer .sep{margin:0 7px;opacity:.6}
         // B3 d-pad
         var spd = U.$('spd'), dur = U.$('dur');
         spd.addEventListener('input', function () { U.text('spdVal', Number(spd.value).toFixed(2)); });
+        function paintDurationCm() {
+          var seconds = Math.max(0, Number(dur.value) || 0);
+          U.text('durCm', (seconds * EDGE_CM_PER_SECOND).toFixed(1));
+        }
+        dur.addEventListener('input', paintDurationCm);
+        paintDurationCm();
         U.qsa('.dpad button').forEach(function (b) {
           b.addEventListener('click', function () {
             var action = b.getAttribute('data-move');
@@ -2517,12 +2530,13 @@ footer .sep{margin:0 7px;opacity:.6}
               body.speed = Number(spd.value);
               body.duration = Math.max(0.2, Number(dur.value) || 2);
             }
-            control(body, (b.title || action) + ' ✔').then(function () {
+            control(body, (b.title || action) + ' ✔').then(function (res) {
               if (action === 'stop') {
                 ++motionWatchGeneration;
                 loadMotion().catch(function () {});
               } else {
-                watchMotion(body.duration);
+                var actualDuration = res && res.pi && Number(res.pi.duration);
+                watchMotion(Number.isFinite(actualDuration) ? actualDuration : body.duration);
               }
             }).catch(function (err) {
               if (err && err.status === 403) U.toast('“You may roam the desk” is switched off (diary page, right rail)', 'err');
@@ -2564,12 +2578,15 @@ footer .sep{margin:0 7px;opacity:.6}
         U.$('motionBoundarySave').addEventListener('click', function () {
           var length = Number(U.$('motionLength').value);
           var width = Number(U.$('motionWidth').value);
-          if (length < 1 || length > 3600 || width < 1 || width > 3600) {
-            U.toast('Length and width must each be between 1 and 3600 seconds', 'err');
+          if (length < 3 || length > 10800 || width < 3 || width > 10800) {
+            U.toast('Length and width must each be between 3 and 10800 cm', 'err');
             return;
           }
           API.post('/app/settings', {
-            motion_safety: { length_seconds: length, width_seconds: width }
+            motion_safety: {
+              length_seconds: length / EDGE_CM_PER_SECOND,
+              width_seconds: width / EDGE_CM_PER_SECOND
+            }
           }).then(function (res) {
             if (res && res.settings) {
               Store.settings = res.settings;
