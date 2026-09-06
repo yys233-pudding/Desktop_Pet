@@ -658,11 +658,11 @@ with two timers (all values in seconds, hot-reloadable from the console
 ```mermaid
 stateDiagram-v2
     [*] --> PC_CAMERA
-    PC_CAMERA --> PC_CAMERA : face seen — t := 0
-    PC_CAMERA --> PI_CAMERA : t ≥ 5 s without a face (pc_no_face)
-    PI_CAMERA --> PI_CAMERA : face seen — stay, dwell keeps running
-    PI_CAMERA --> PC_CAMERA : no face for 5 s (pi_gave_up)
-    PI_CAMERA --> PC_CAMERA : dwell ≥ 30 s (pi_dwell_expired)
+    PC_CAMERA --> PC_CAMERA : face seen / t := 0
+    PC_CAMERA --> PI_CAMERA : t ≥ 5 s without a face (pc_no_face) / t := 0
+    PI_CAMERA --> PI_CAMERA : face seen && t < 30s — stay, dwell keeps running
+    PI_CAMERA --> PC_CAMERA : no face for 5 s (pi_gave_up) / t := 0
+    PI_CAMERA --> PC_CAMERA : dwell ≥ 30 s (pi_dwell_expired) / t := 0
 ```
 
 | Timer      | Meaning                                             | Reset by                          |
@@ -670,10 +670,7 @@ stateDiagram-v2
 | `t`        | FSM-internal: PC — seconds since the PC camera last saw a face; Pi — dwell time in the Pi state | Any switch (`t := 0`); a face seen on PC also resets it |
 | `t_absent` | Seconds since *either* camera saw a face            | **Only** a real face detection — never a switch |
 
-The 30-second **maximum dwell** is unconditional: even if the Pi keeps seeing a
-face, control returns to the preferred PC camera for a fresh probe. This bounds
-how long the heavier source runs on the Pi and prevents rapid flapping, because
-every re-entry into the PC state restarts the full 5-second probe window.
+The 30‑second maximum dwell is unconditional: even if the Raspberry Pi continues to detect a face, control reverts to the preferred PC camera due to its superior expression recognition quality. The PC camera offers a more favourable viewing angle on the user and sufficient compute capacity to run the accuracy‑first RetinaFace backend. As a result, the Pi serves only as a short‑lived search fallback, never as the primary source. Consequently, every re‑entry into the PC camera state restarts the full 5‑second probe window, which effectively prevents rapid flapping and ensures stable camera selection.
 
 The two timers exist for different consumers. `t` drives switching; `t_absent`
 drives **proactive engagement**: it is exported into the fusion state as
