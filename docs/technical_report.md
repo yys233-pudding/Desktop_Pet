@@ -44,7 +44,7 @@ emotes, and it physically *interrupts* the user's flow at the moment a break is 
 | Goal                       | Delivered feature                                                              |
 |----------------------------|--------------------------------------------------------------------------------|
 | Detect sedentary use       | `pc_client` foreground-app tracker + 30/60/90-minute decision ladder           |
-| Detect emotion             | DeepFace on a webcam, averaged over a rolling 5-second window                   |
+| Detect emotion             | Dual-camera DeepFace stack (PC + Pi) with a deterministic failover arbiter (§4.5) |
 | Make decisions             | Hand-built LangGraph `StateGraph` agent with strict decision priority          |
 | React physically           | Wheel motion via TB6612FNG, face on `/dev/fb0`, voice via edge-tts             |
 | Allow override             | Web console at `/app` with privacy gates, DND, persona, manual controls        |
@@ -139,10 +139,13 @@ flowchart LR
         DeepFace["DeepFace emotion detector"]
         Screen["PC screen usage monitor"]
         Brain["FastAPI :8001<br/>fusion · LangGraph · 13 MCP tools"]
+        Arbiter["Camera failover arbiter<br/>GET /vision/active"]
         Console["Web console /app"]
     end
 
     subgraph PI["Raspberry Pi Tier (gateway)"]
+        PiCam["USB camera (search/backup)"]
+        PiFace["Pi lightweight DeepFace"]
         MicPi["USB mic (VAD)"]
         FaceScreen["Frame buffer (emoji)"]
         I2S["MAX98357A I²S amp + speaker"]
@@ -155,6 +158,11 @@ flowchart LR
 
     Webcam -- "USB frames" --> DeepFace
     DeepFace -- "POST /vision/upload" --> Brain
+    PiCam -- "USB frames" --> PiFace
+    PiFace -- "POST /vision/upload" --> Brain
+    Brain --- Arbiter
+    Arbiter -. "active_source (poll)" .-> DeepFace
+    Arbiter -. "active_source (poll)" .-> PiFace
     Screen -- "POST /pc/upload" --> Brain
     Console -- "GET/POST /app/*" --> Brain
     MicPi -- "WAV bytes" --> PiServer
@@ -190,6 +198,8 @@ sensor (Pi / camera / pc_client)
 | `pc/comm/pc_client.py`            | Foreground-app monitor → `/pc/upload`                                |
 | `pc/vision/emotion_detector.py`   | Webcam loop, DeepFace, atomic snapshot writer                       |
 | `pc/vision/vision_adapter.py`     | Polls the snapshot, posts to `/vision/upload`                         |
+| `pc/camera_failover.py`           | Deterministic dual-camera failover arbiter (no LLM, §4.5)            |
+| `pi/vision/face_detector.py`      | Pi-side lightweight DeepFace worker — the failover "search" camera   |
 | `voice/stt.py` / `tts.py`         | Whisper STT, edge-tts + espeak-ng TTS, rocky voice FX                |
 | `pi/server.py`                    | FastAPI :8000, hardware executor, forwards motion to ESP32           |
 | `pi/voice_loop.py`                | Pi-side mic → PC `/transcribe` → `/voice` → `/speak`                 |
@@ -341,10 +351,11 @@ A few notes on choices that mattered:
   path. The 470 µF bulk capacitor absorbs the in-rush when the motors start.
 - **ESP32 over Pi GPIO** — covered in §3.3.3; the firmware gives us a real watchdog
   and a serial CLI for bench testing, which the Pi's Linux scheduler cannot match.
-- **USB webcam on the Pi (today) vs Pi Camera Module (future)** — DeepFace currently
-  runs on the PC, so a USB webcam plugged into either machine works. The
-  `PiCameraSource` extension point in `pc/vision/camera_source.py` reserves a future
-  path for the Pi Camera Module once the Vision team migrates from PC-side inference.
+- **Two USB webcams, one active at a time** — the PC webcam is the preferred vision
+  source; a second USB webcam on the Pi runs a lightweight DeepFace worker as the
+  failover "search" camera (§4.5). The `PiCameraSource` extension point in
+  `pc/vision/camera_source.py` still reserves a future path for the Pi Camera
+  Module (CSI), which would free the USB port.
 
 ---
 
@@ -358,8 +369,11 @@ behind them, and the non-obvious problems we had to solve.
 - **Python 3.11+** (3.14 also works in the venv we shipped).
 - `requirements.txt` pins LangGraph, LangChain, FastAPI, OpenAI Whisper, edge-tts,
   pyttsx3, DeepFace, sounddevice, requests, python-dotenv, tenacity, pytest.
-- The Pi has its own `pi/requirements.txt` (FastAPI, edge-tts, pyttsx3) — we keep it
-  separate so the Pi never pulls in DeepFace or Whisper.
+- The Pi has its own `pi/requirements.txt`. Since the dual-camera failover work it
+  *does* include DeepFace for the lightweight search camera — pinned together with
+  `tf-keras` and `opencv-python-headless` (which avoids the GUI/X11 dependencies a
+  Raspberry Pi OS Lite image does not have) — but it still never pulls in Whisper;
+  STT stays on the PC.
 - macOS needs `brew install ffmpeg` for Whisper; Pi OS needs `portaudio19-dev`,
   `espeak-ng`, `mpg123`, `sox`, plus the `dtoverlay=max98357a,no-sdmode` line in
   `/boot/firmware/config.txt`.
@@ -591,7 +605,151 @@ JSON file. We caught one race-condition bug this way during integration: a forke
 worker was occasionally reading the JSON mid-write before we added the atomic
 rename.
 
-### 4.5 ESP32 firmware — the safety details
+Both camera workers — the PC webcam and the Pi search camera — publish exactly
+this contract; how the system decides *which* source is trusted at any moment is
+the subject of §4.5.
+
+### 4.5 Vision subsystem — dual-camera failover (Vision team)
+
+The vision stack grew from "one webcam on the PC" into a **two-camera system in
+which exactly one camera is active at any time**. The PC webcam is the preferred
+source; the USB camera on the Pi is a temporary "search" fallback that looks for
+the user when the PC camera has seen nobody for a while. The switch is decided by
+a small deterministic state machine — deliberately **without** the LLM, so camera
+switching costs no tokens, has zero LLM latency, and keeps working when the LLM
+API is down.
+
+#### 4.5.1 Two camera workers, one shared detection core
+
+Both workers run the *same* detection pipeline — `analyze_frame()` (DeepFace),
+the `EmotionSmoother` rolling average, and the atomic `VisionSnapshotWriter` are
+imported from `pc/vision/emotion_detector.py` — so the two sources cannot drift
+apart in behaviour. They differ only in tuning:
+
+| Aspect              | PC worker (`pc/vision/emotion_detector.py`) | Pi worker (`pi/vision/face_detector.py`)        |
+|---------------------|---------------------------------------------|-------------------------------------------------|
+| Role                | Primary / home state                        | Search fallback ("peek")                        |
+| Camera              | PC webcam                                   | USB webcam on the Pi (640×480)                  |
+| Detector backend    | `retinaface` (accuracy-first)               | `opencv` (`yunet` also supported) — lighter     |
+| Analysis interval   | 0.75 s (`VISION_ANALYSIS_INTERVAL_SECONDS`) | 2 s (`PI_VISION_ANALYSIS_INTERVAL_SECONDS`)     |
+| Arbiter poll policy | **fail-open**: keeps running if PC server is unreachable | **fail-closed**: goes standby on any error |
+| Output              | `latest_emotion.json` (schema v1) → `vision_adapter` → `POST /vision/upload` | identical contract, `source="pi_camera"`, uploaded every 2 s |
+
+The Pi worker additionally aggregates its session history into
+`detections.json` and derives the live `latest_emotion.json` snapshot locally;
+only the compact snapshot crosses the network, never images.
+
+Two Pi-specific choices keep the search camera cheap:
+
+- **Standby with the camera closed.** While the arbiter says `pc_camera` is
+  active, the Pi worker releases the `cv2.VideoCapture` device entirely and
+  idles on a 2-second poll of `GET /vision/active` — near-zero CPU, and the USB
+  camera is literally off.
+- **CPU priority below audio.** `pi/start.py` launches the detector under
+  `nice -n 10`, so DeepFace inference can never starve the voice path: TTS
+  playback and microphone capture always win the scheduler.
+
+#### 4.5.2 The failover state machine
+
+`pc/camera_failover.py` implements the arbiter as a hysteresis state machine
+with two timers (all values in seconds, hot-reloadable from the console
+*Settings* tab):
+
+```mermaid
+stateDiagram-v2
+    [*] --> PC_CAMERA
+    PC_CAMERA --> PC_CAMERA : face seen — t := 0
+    PC_CAMERA --> PI_CAMERA : t ≥ 5 s without a face (pc_no_face)
+    PI_CAMERA --> PI_CAMERA : face seen — stay, dwell keeps running
+    PI_CAMERA --> PC_CAMERA : no face for 5 s (pi_gave_up)
+    PI_CAMERA --> PC_CAMERA : dwell ≥ 30 s (pi_dwell_expired)
+```
+
+| Timer      | Meaning                                             | Reset by                          |
+|------------|-----------------------------------------------------|-----------------------------------|
+| `t`        | FSM-internal: PC — seconds since the PC camera last saw a face; Pi — dwell time in the Pi state | Any switch (`t := 0`); a face seen on PC also resets it |
+| `t_absent` | Seconds since *either* camera saw a face            | **Only** a real face detection — never a switch |
+
+The 30-second **maximum dwell** is unconditional: even if the Pi keeps seeing a
+face, control returns to the preferred PC camera for a fresh probe. This bounds
+how long the heavier source runs on the Pi and prevents rapid flapping, because
+every re-entry into the PC state restarts the full 5-second probe window.
+
+The two timers exist for different consumers. `t` drives switching; `t_absent`
+drives **proactive engagement**: it is exported into the fusion state as
+`user_absent_s`, and when it crosses the console-configured activity level
+(`engagement`: off / low = 30 min / medium = 15 min / high = 5 min) the LLM is
+nudged to speak up on its own. A naive design would reuse `t`, but `t` never
+grows past the dwell time because every switch resets it.
+
+Because the arbiter must keep working when a camera dies silently, transitions
+are evaluated on **two** triggers: `observe()` on every `/vision/upload` from
+the active source, and `tick()` inside every `GET /vision/active` poll. If the
+active Pi stops uploading (crash, network loss), its silence counts as "no
+face" after `VISION_STALE_AFTER_SECONDS` and the give-up edge fires on the next
+tick — the system degrades back to the PC camera instead of sticking forever.
+
+#### 4.5.3 Arbitration and mutual exclusion
+
+Three mechanisms together guarantee "one camera at a time, no cross-talk":
+
+1. **A single switch.** The arbiter's `active_source` is the only authority.
+   Both workers poll `GET /vision/active` (auth-free, read-only) and sleep
+   while their source is not active.
+2. **Asymmetric failure policies.** The PC worker is *fail-open* (if the poll
+   fails it keeps running — it is the preferred source anyway), while the Pi
+   worker is *fail-closed* (any error → standby). Two cameras can therefore
+   never run at once due to a network partition: at worst, only the PC camera
+   keeps going, which is the safe default.
+3. **Per-source slots in fusion.** `_build_fusion_state()` stores the latest
+   snapshot of each source in its own slot, so a standby worker's late or
+   stale upload can never overwrite the active source's data. Fusion reads
+   *only* the active slot; standby uploads are logged as
+   `(standby, not fused)` and dropped. When the camera privacy gate is off,
+   both slots are bypassed and the LLM sees the neutral fallback as before,
+   with `active_camera: "disabled"` and `user_absent_s: 0`.
+
+All thresholds (`enabled`, `pc_no_face_seconds`, `pi_max_dwell_seconds`,
+`pi_give_up_seconds`) live in the console settings under `camera_failover`,
+are validated against server-side bounds (1–60 s / 5–600 s / 1–120 s), and take
+effect without a restart. `tests/test_camera_failover.py` covers the full
+transition table, including the dead-Pi tick path and the dwell cap.
+
+#### 4.5.4 DeepFace on the Pi — making it fit
+
+DeepFace pulls in TensorFlow, which is heavy for a Pi. Three decisions made it
+practical:
+
+- **`opencv-python-headless` + `tf-keras`** in `pi/requirements.txt` — no GUI
+  stack on a headless Lite image, and the Keras 3 compatibility shim DeepFace
+  needs.
+- **A lighter detector backend** (`opencv` or `yunet` instead of `retinaface`)
+  and a relaxed 2-second frame interval roughly quarter the inference load
+  compared with the PC worker, while the shared `EmotionSmoother` keeps the
+  published emotion stream just as stable.
+- **Detection is best-effort, audio is not.** Under CPU contention the
+  `nice`-degraded detector simply publishes later; the voice loop (VAD →
+  Whisper on the PC → TTS) keeps its real-time feel because the scheduler
+  always prefers it.
+
+#### 4.5.5 Expression display — the robot's face
+
+Vision input has a visual counterpart: Pip's own face.
+`pi/expression_display.py` renders one large emoji per expression and writes it
+straight to the Pi's framebuffer — Pillow builds an RGB image, converts it to
+little-endian RGB565, and `mmap` blits it into `/dev/fb0`. No X server, no
+desktop environment. Six expressions cover the public `set_expression`
+contract: `happy 😊 / sad 😢 / angry 😠 / neutral 😐 / tired 😴 / warning 😨`.
+The glyph is auto-fitted to the panel (fill ratio 1.00, measured on the font's
+ink box rather than the em box) with a font fallback chain
+(WenQuanYi Zen Hei → DejaVu) so the render works on any stock Pi OS image.
+
+The call chain is a good example of the typed-enum contract between teams: the
+LLM can only request one of the six names, `pc/tools.py` validates it, the Pi
+server re-validates it, and the renderer's emoji map is total over the enum —
+an unknown expression is impossible by construction, not by convention.
+
+### 4.6 ESP32 firmware — the safety details
 
 `firmware/src/main.cpp` is production-grade (not a stub):
 
@@ -613,7 +771,7 @@ rename.
   `LEFT_MOTOR_INVERTED` / `RIGHT_MOTOR_INVERTED` and per-wheel `*_SPEED_SCALE`
   constants for trim.
 
-### 4.6 Web console — observability over CLI
+### 4.7 Web console — observability over CLI
 
 The console (`pc/static/console.html`) is a single self-contained HTML page served
 from `pc/server.py`. No CDN, no build step. Eight tabs cover the full system:
@@ -624,7 +782,7 @@ from `pc/server.py`. No CDN, no build step. Eight tabs cover the full system:
 | Decisions  | Timeline of the last 50 decisions, greyed-out = gated (A2)               |
 | Chat       | Web text chat that shares memory with voice chat (B6 / A3)               |
 | Control    | Emergency stop (B2), directional remote + speed slider (B3), expression buttons (B4), say-for-it (B5) |
-| Settings   | Three privacy gates (B1), sit thresholds + cooldown (C1), DND (C2), persona + pet name (C3), TTS voice/rate (B8) |
+| Settings   | Three privacy gates (B1), sit thresholds + cooldown (C1), DND (C2), persona + pet name (C3), TTS voice/rate (B8), camera failover thresholds + engagement level (§4.5) |
 | Data       | Screen usage chart (D1), emotion curve (A5), reminder response-rate (D2), LLM metrics (F1), LLM report (D3), CSV export (D4) |
 | Demo       | Simulated state injection (E1), state-machine visualisation (E2), one-click demo script (E3) |
 | System     | Health probe (A6), log viewer (A7)                                       |
@@ -655,7 +813,7 @@ The non-obvious decisions were:
   Manual chat, manual remote control, and "say"-for-it still work — the user can
   always *choose* to talk to the robot, even during quiet hours.
 
-### 4.7 Key engineering problems we solved
+### 4.8 Key engineering problems we solved
 
 | Problem                                                | Solution                                                                  |
 |--------------------------------------------------------|---------------------------------------------------------------------------|
@@ -684,8 +842,10 @@ The non-obvious decisions were:
 
 We ran five classes of tests:
 
-1. **Unit tests** (`pytest tests/ -v`) — gating, agent preview, console, Pi server.
-   Total: 12 test files, ~80 assertions, all passing at submission.
+1. **Unit tests** (`pytest tests/ -v`) — gating, agent preview, console, Pi server,
+   and the camera-failover arbiter (`tests/test_camera_failover.py` covers the full
+   transition table, including the dead-Pi tick path). Total: 24 test files, all
+   passing at submission.
 2. **Sensor-driven decision tests** — `tests/test_gating.py` verifies that each
    priority in §3.3.2 produces the expected tool call on a fixed fixture, including
    gating behaviour on duplicate signatures and cooldown.
@@ -733,10 +893,11 @@ a presence that a pop-up cannot match.
 
 ### 6.1 Where the system falls short today
 
-- **No camera-mount movement.** Vision is delivered through a static webcam. The
-  `PiCameraSource` extension point exists in `pc/vision/camera_source.py` but is not
-  implemented. Pan / tilt would let the robot "look at" the user and add another
-  modality of feedback.
+- **No camera-mount movement.** Both cameras are static; the dual-camera failover
+  (§4.5) widens the effective *field of view* but the robot still cannot "look at"
+  the user. The `PiCameraSource` extension point in `pc/vision/camera_source.py`
+  (CSI Pi Camera Module streaming) is not implemented, and there is no pan/tilt
+  mount.
 - **No soft movement boundary.** The chassis can roll off the desk. The
   `edge_danger` sensor exists in the fusion state but the only edge source today is
   the legacy Pi upload path, which is not wired to a real IR / ultrasonic sensor in
@@ -779,7 +940,8 @@ a presence that a pop-up cannot match.
 ### 6.3 Future work
 
 - Wire a real IR / ultrasonic edge sensor to `pi/comm/pi_post.py`.
-- Implement `PiCameraSource` so vision can move with the user.
+- Implement `PiCameraSource` (CSI Pi Camera Module) and consider a pan/tilt mount so
+  vision can physically track the user.
 - Add a small local model option to remove the LLM API dependency.
 - Extend the voice library beyond the current 12 categories with persona-tuned
   recordings.
