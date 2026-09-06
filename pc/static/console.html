@@ -2533,6 +2533,12 @@ footer .sep{margin:0 7px;opacity:.6}
               }
             }).catch(function (err) {
               if (err && err.status === 403) U.toast('“You may roam the desk” is switched off (diary page, right rail)', 'err');
+              if (err && err.status === 409) {
+                var clipped = err.data && err.data.motion;
+                // A boundary-clipped command still moves through the remaining
+                // safe distance, so keep painting until that shorter move ends.
+                watchMotion(clipped ? clipped.duration : body.duration);
+              }
             });
           });
         });

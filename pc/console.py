@@ -521,7 +521,10 @@ async def post_app_control(request: Request):
             else:
                 pi_result = _desk_edge_demo.stop(action == "emergency_stop")
         except DeskEdgeReached as exc:
-            return _err(409, str(exc))
+            return JSONResponse(
+                status_code=409,
+                content={"code": 409, "msg": str(exc), "motion": exc.motion},
+            )
     else:
         pi_result, failure = await _forward_to_pi(endpoint, payload, 5)
         if failure is not None:

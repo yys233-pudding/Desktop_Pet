@@ -15,7 +15,11 @@ from collections.abc import Callable
 
 
 class DeskEdgeReached(ValueError):
-    """A requested move would cross the configured simulated boundary."""
+    """A move was shortened at the boundary and should be reported as 409."""
+
+    def __init__(self, message: str, motion: dict):
+        super().__init__(message)
+        self.motion = motion
 
 
 class DeskEdgeDemo:
@@ -89,37 +93,45 @@ class DeskEdgeDemo:
 
         with self._lock:
             self._settle_locked()
-            new_forward = self._forward + forward_delta
-            new_right = self._right + right_delta
-            if (
-                abs(new_forward) > self._length + 1e-9
-                or abs(new_right) > self._width + 1e-9
-            ):
-                remaining = self._remaining_locked()[direction]
-                raise DeskEdgeReached(
-                    f"simulated desk edge reached: only {remaining * 3.0:.1f} cm "
-                    f"remain toward {direction}"
-                )
+            remaining = self._remaining_locked()[direction]
+            effective_duration = min(duration, remaining)
+            was_clipped = effective_duration + 1e-9 < duration
+            distance_scale = effective_duration / duration
+            new_forward = self._forward + forward_delta * distance_scale
+            new_right = self._right + right_delta * distance_scale
             started_at = self._clock()
-            self._active = {
-                "started_at": started_at,
-                "ends_at": started_at + duration,
-                "start_forward": self._forward,
-                "start_right": self._right,
-                "target_forward": new_forward,
-                "target_right": new_right,
-                "direction": direction,
-            }
-            remaining = self._remaining_at(new_forward, new_right)[direction]
-            return {
+            if effective_duration > 0:
+                self._active = {
+                    "started_at": started_at,
+                    "ends_at": started_at + effective_duration,
+                    "start_forward": self._forward,
+                    "start_right": self._right,
+                    "target_forward": new_forward,
+                    "target_right": new_right,
+                    "direction": direction,
+                }
+            result = {
                 "status": "success",
                 "action": "move",
                 "demo_mode": True,
                 "direction": direction,
-                "duration": duration,
+                "duration": effective_duration,
+                "requested_duration": duration,
                 "speed": speed,
-                "remaining_after_move_seconds": remaining,
+                "distance_cm": effective_duration * 3.0,
+                "remaining_after_move_seconds": self._remaining_at(
+                    new_forward, new_right
+                )[direction],
+                "clipped_by_boundary": was_clipped,
             }
+            if was_clipped:
+                raise DeskEdgeReached(
+                    f"simulated desk edge: requested {duration * 3.0:.1f} cm, "
+                    f"moving the remaining {effective_duration * 3.0:.1f} cm "
+                    f"toward {direction} and stopping at the boundary",
+                    result,
+                )
+            return result
 
     def stop(self, emergency: bool = False) -> dict:
         with self._lock:

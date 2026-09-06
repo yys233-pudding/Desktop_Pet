@@ -213,25 +213,38 @@ def test_desk_edge_demo_moves_without_pi_and_reports_status(client, monkeypatch)
     assert hardware["direction_remaining_seconds"]["backward"] == 3.0
 
 
-def test_desk_edge_demo_returns_409_before_crossing_edge(client, monkeypatch):
+def test_desk_edge_demo_moves_remaining_8cm_then_returns_409(client, monkeypatch):
     monkeypatch.setattr(console, "_DESK_EDGE_DEMO_MODE", True)
     now = [0.0]
     monkeypatch.setattr(console._desk_edge_demo, "_clock", lambda: now[0])
-    console._desk_edge_demo.reset(length_seconds=1.0, width_seconds=1.0)
+    # 11 cm from centre to the front edge. Move 3 cm first, leaving 8 cm.
+    console._desk_edge_demo.reset(length_seconds=11.0 / 3.0, width_seconds=1.0)
 
     first = client.post(
         "/app/control",
-        json={"action": "right", "duration": 1.0, "speed": 0.8},
+        json={"action": "forward", "duration": 1.0, "speed": 0.8},
     )
     now[0] = 1.0
     rejected = client.post(
         "/app/control",
-        json={"action": "right", "duration": 1.0, "speed": 0.8},
+        json={"action": "forward", "duration": 4.0, "speed": 0.8},
     )
 
     assert first.status_code == 200
     assert rejected.status_code == 409
-    assert "0.0 cm remain toward right" in rejected.json()["msg"]
+    assert rejected.json()["motion"]["duration"] == pytest.approx(8.0 / 3.0)
+    assert rejected.json()["motion"]["distance_cm"] == pytest.approx(8.0)
+
+    # The 409 is informational: the shorter safe motion continues to the edge.
+    now[0] = 1.0 + 4.0 / 3.0
+    halfway = client.get("/app/motion/status").json()["hardware"]
+    assert halfway["world_position_seconds"]["boot_forward_axis"] * 3 == pytest.approx(7.0)
+    assert halfway["direction_remaining_seconds"]["forward"] * 3 == pytest.approx(4.0)
+
+    now[0] = 1.0 + 8.0 / 3.0
+    finished = client.get("/app/motion/status").json()["hardware"]
+    assert finished["world_position_seconds"]["boot_forward_axis"] * 3 == pytest.approx(11.0)
+    assert finished["direction_remaining_seconds"]["forward"] == pytest.approx(0.0)
 
 
 def test_settings_rejects_invalid_time(client):
