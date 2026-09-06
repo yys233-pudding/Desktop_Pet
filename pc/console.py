@@ -32,6 +32,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
 from comm.auth import get_secret_headers
 from pc import console_state
+from pc.desk_edge_demo import DeskEdgeDemo, DeskEdgeReached
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +54,16 @@ _CONSOLE_HTML = os.path.join(_STATIC_DIR, "console.html")
 _PI_BASE = os.getenv("PI_BASE_URL", "").strip().rstrip("/")
 _TURN_90_SECONDS = max(
     0.1, min(float(os.getenv("MOTION_TURN_90_SECONDS", "1.0")), 7.5)
+)
+# This disposable recording branch defaults to a PC-only desk-edge simulator.
+# Set false to restore the normal Pi forwarding path.
+_DESK_EDGE_DEMO_MODE = os.getenv("DESK_EDGE_DEMO_MODE", "true").strip().lower() in {
+    "1", "true", "yes", "on",
+}
+_motion_settings = console_state.get_settings().get("motion_safety", {})
+_desk_edge_demo = DeskEdgeDemo(
+    _motion_settings.get("length_seconds", 100.0),
+    _motion_settings.get("width_seconds", 100.0),
 )
 
 # DeepFace native 7 classes — same contract as server.EmotionState.
@@ -307,16 +318,19 @@ async def post_app_settings(request: Request):
             or not 1.0 <= width_seconds <= 3600.0
         ):
             return _err(400, "motion_safety length and width must be between 1 and 3600")
-        motion_result, failure = await _forward_to_pi(
-            "/motion/config",
-            {
-                "length_seconds": length_seconds,
-                "width_seconds": width_seconds,
-            },
-            5,
-        )
-        if failure is not None:
-            return failure
+        if _DESK_EDGE_DEMO_MODE:
+            motion_result = _desk_edge_demo.configure(length_seconds, width_seconds)
+        else:
+            motion_result, failure = await _forward_to_pi(
+                "/motion/config",
+                {
+                    "length_seconds": length_seconds,
+                    "width_seconds": width_seconds,
+                },
+                5,
+            )
+            if failure is not None:
+                return failure
 
     if "dnd_snooze_min" in body:
         try:
@@ -342,6 +356,8 @@ async def post_app_settings(request: Request):
 @_guarded
 async def get_app_motion_status():
     """Proxy the Pi/ESP32 simulated position for the browser console."""
+    if _DESK_EDGE_DEMO_MODE:
+        return _desk_edge_demo.status()
     try:
         response = await asyncio.to_thread(_pi_get, "/motion/status", 5)
     except requests.RequestException as exc:
@@ -498,9 +514,18 @@ async def post_app_control(request: Request):
         from pc.sequence import abort_sequence
         abort_sequence(f"manual_{action}", stop_robot=False)
 
-    pi_result, failure = await _forward_to_pi(endpoint, payload, 5)
-    if failure is not None:
-        return failure
+    if _DESK_EDGE_DEMO_MODE:
+        try:
+            if is_move:
+                pi_result = _desk_edge_demo.move(action, duration, speed)
+            else:
+                pi_result = _desk_edge_demo.stop(action == "emergency_stop")
+        except DeskEdgeReached as exc:
+            return _err(409, str(exc))
+    else:
+        pi_result, failure = await _forward_to_pi(endpoint, payload, 5)
+        if failure is not None:
+            return failure
 
     # User-initiated: no cooldown gate, but it still belongs in the stream.
     console_state.record_decision(

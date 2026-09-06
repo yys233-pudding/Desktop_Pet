@@ -16,6 +16,7 @@ import requests
 from fastapi.testclient import TestClient
 
 from comm.auth import get_secret_headers
+from pc import console
 from pc import console_state as cs
 from pc import server
 
@@ -34,6 +35,10 @@ def _reset_server_globals(monkeypatch, tmp_path):
     monkeypatch.setattr(server, "_latest_state", None)
     monkeypatch.setattr(server, "_chat_history", [])
     monkeypatch.setattr(server, "_HISTORY_FILE", str(tmp_path / "chat_history.json"))
+    # Existing API tests cover the production Pi-forwarding path. Individual
+    # desk-edge demo tests opt back into the branch's PC-only simulator.
+    monkeypatch.setattr(console, "_DESK_EDGE_DEMO_MODE", False)
+    console._desk_edge_demo.reset()
 
 
 class _FakeResponse:
@@ -185,6 +190,48 @@ def test_motion_status_is_proxied_from_pi(client, monkeypatch):
 
     assert resp.status_code == 200
     assert resp.json()["hardware"]["world_position_seconds"]["boot_forward_axis"] == 50.0
+
+
+def test_desk_edge_demo_moves_without_pi_and_reports_status(client, monkeypatch):
+    monkeypatch.setattr(console, "_DESK_EDGE_DEMO_MODE", True)
+    now = [0.0]
+    monkeypatch.setattr(console._desk_edge_demo, "_clock", lambda: now[0])
+    console._desk_edge_demo.reset(length_seconds=2.0, width_seconds=1.0)
+
+    move = client.post(
+        "/app/control",
+        json={"action": "forward", "duration": 1.0, "speed": 0.8},
+    )
+    now[0] = 1.0
+    status = client.get("/app/motion/status")
+
+    assert move.status_code == 200
+    assert move.json()["pi"]["demo_mode"] is True
+    hardware = status.json()["hardware"]
+    assert hardware["world_position_seconds"]["boot_forward_axis"] == 1.0
+    assert hardware["direction_remaining_seconds"]["forward"] == 1.0
+    assert hardware["direction_remaining_seconds"]["backward"] == 3.0
+
+
+def test_desk_edge_demo_returns_409_before_crossing_edge(client, monkeypatch):
+    monkeypatch.setattr(console, "_DESK_EDGE_DEMO_MODE", True)
+    now = [0.0]
+    monkeypatch.setattr(console._desk_edge_demo, "_clock", lambda: now[0])
+    console._desk_edge_demo.reset(length_seconds=1.0, width_seconds=1.0)
+
+    first = client.post(
+        "/app/control",
+        json={"action": "right", "duration": 1.0, "speed": 0.8},
+    )
+    now[0] = 1.0
+    rejected = client.post(
+        "/app/control",
+        json={"action": "right", "duration": 1.0, "speed": 0.8},
+    )
+
+    assert first.status_code == 200
+    assert rejected.status_code == 409
+    assert "0.0 cm remain toward right" in rejected.json()["msg"]
 
 
 def test_settings_rejects_invalid_time(client):
