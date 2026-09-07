@@ -1984,7 +1984,8 @@ footer .sep{margin:0 7px;opacity:.6}
         .then(function (res) {
           setSending(false);
           var action = res.action || {};
-          var say = res.speak_text || action.result || '';
+          if (res.code === 202) U.toast('Input queued — waiting for the current sequence', 'ok');
+          var say = res.speak_text || (action.tool === 'execute_sequence' ? '' : action.result) || '';
           if (say) U.toast('It answered: ' + say, 'ok', 4200);
           return refresh();      // the chat record shows up in the diary stream
         }, function (err) {

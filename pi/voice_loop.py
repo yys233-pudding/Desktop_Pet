@@ -63,6 +63,26 @@ elif VOICE_INPUT_DEVICE.lstrip('-').isdigit():
 
 # Pause recording during TTS playback to prevent echo
 _tts_playing = threading.Event()
+_remote_tts_playing = threading.Event()
+
+
+def _watch_playback():
+    """PC sequences speak directly to Pi, outside this process's local flag."""
+    url = SPEAK_URL.rsplit('/', 1)[0] + '/speech/status'
+    last_playing = 0.0
+    while True:
+        try:
+            response = requests.get(url, timeout=1)
+            response.raise_for_status()
+            if response.json().get('playing'):
+                last_playing = time.monotonic()
+        except (requests.RequestException, ValueError):
+            pass  # Older Pi servers have no status route; local flag still works.
+        if time.monotonic() - last_playing < .3:
+            _remote_tts_playing.set()
+        else:
+            _remote_tts_playing.clear()
+        time.sleep(.1)
 
 # Console-selected TTS voice/rate, refreshed from every /voice reply so the
 # short acknowledgements ("Yes?") use the same voice as the replies.
@@ -130,7 +150,13 @@ def record_with_vad(speech_wait_timeout: float | None = None) -> tuple[bytes, in
 
     def callback(indata, frame_count, time_info, status):
         nonlocal is_speaking, silence_start, record_start
-        if stop_flag.is_set() or _tts_playing.is_set():
+        if stop_flag.is_set():
+            return
+        if _tts_playing.is_set() or _remote_tts_playing.is_set():
+            speech_frames.clear()
+            pre_speech_frames.clear()
+            is_speaking = False
+            silence_start = 0.0
             return
 
         chunk = indata[:, 0].copy()
@@ -319,7 +345,7 @@ def chat(text: str, language: str = "") -> dict:
             data = resp.json()
             # Prefer speak_text (what LLM wants to say), avoid duplication with tool result
             speak_text = data.get("speak_text", "")
-            if not speak_text:
+            if not speak_text and data.get('action', {}).get('tool') != 'execute_sequence':
                 speak_text = data.get("action", {}).get("result", "")
             tts = data.get("tts") or {}
             _last_tts.clear()
@@ -332,6 +358,9 @@ def chat(text: str, language: str = "") -> dict:
                 "language": normalize_language(data.get("language")) or text_language(speak_text),
                 "voice_key": str(data.get("voice_key") or ""),
             }
+        if resp.status_code == 202:
+            print("  ⏳ Input queued; the robot will respond after its current sequence")
+            return {"reply": "", "dialogue_ended": True}
         if resp.status_code == 423:
             print("  ⏳ Robot is busy running a sequence; chat skipped")
             return {"reply": "", "dialogue_ended": True}
@@ -402,6 +431,7 @@ def main():
 
     # Check connectivity, but don't exit on a single timeout
     wait_for_service(f"{PC_BASE_URL}/", "PC Server")
+    threading.Thread(target=_watch_playback, daemon=True, name='playback-monitor').start()
     print("  ℹ️ Pi TTS is only used for playback, does not block voice detection; if not started, playback will auto-fail and skip.")
 
     print("-" * 50)

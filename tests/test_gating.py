@@ -117,7 +117,7 @@ def test_sequence_blocks_chat_but_voice_stop_remains_available(client, monkeypat
     busy = client.post("/voice", json={"text": "Tell me a joke", "language": "en"})
     stopped = client.post("/voice", json={"text": "Emergency stop", "language": "en"})
 
-    assert busy.status_code == 423
+    assert busy.status_code == 202
     assert stopped.status_code == 200
     assert stopped.json()["action"]["tool"] == "emergency_stop"
     assert stopped.json()["speak_text"] == "Stopped."

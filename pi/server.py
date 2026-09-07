@@ -444,6 +444,12 @@ def _play_clip(path: str) -> None:
 # queue up instead of talking over each other
 _speak_lock = threading.Lock()
 
+
+@app.get('/speech/status')
+def speech_status():
+    """Let the microphone process suppress echo from PC-owned playback."""
+    return {'playing': _speak_lock.locked()}
+
 # FastAPI runs synchronous routes in a thread pool. Keep complete framebuffer
 # writes serialized so concurrent expression requests cannot interleave frames.
 _expression_lock = threading.Lock()

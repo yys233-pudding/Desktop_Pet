@@ -257,18 +257,12 @@ def test_chat_prompt_states_the_recognised_language(monkeypatch):
     assert agent._chat_prompt("fr") == plain         # unknown language → no hint
 
 
-def test_run_chat_uses_one_graph_per_language(monkeypatch):
+def test_run_chat_forwards_recognised_language_to_array_planner(monkeypatch):
+    from pc import array_planner, sequence
     calls = []
-
-    def fake_call(target, messages, max_retries):
-        calls.append(target)
-        return _chat_reply("好的。")
-
-    monkeypatch.setattr(agent, "_call_with_timeout", fake_call)
-
-    agent.run_chat("讲个笑话", [], None, "zh")
-    agent.run_chat("tell me a joke", [])
-
-    assert calls[0] is agent._chat_agent_for("zh")
-    assert calls[0] is not agent.chat_agent
-    assert calls[1] is agent.chat_agent               # no language → the plain graph
+    monkeypatch.setattr(array_planner, 'plan',
+                        lambda model, text, history, state, language: calls.append(language) or [])
+    monkeypatch.setattr(sequence, 'start_sequence', lambda *a, **kw: {'accepted': True})
+    agent.run_chat('讲个笑话', [], None, 'zh')
+    agent.run_chat('tell me a joke', [])
+    assert calls == ['zh', None]

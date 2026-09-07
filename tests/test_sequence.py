@@ -1,4 +1,5 @@
 import time
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -10,12 +11,16 @@ from pc import sequence, tools
 def reset_sequence(monkeypatch):
     monkeypatch.setattr(sequence, "_ACTIVE", None)
     sequence._ABORT_EVENT.clear()
-    monkeypatch.setattr(sequence, "_post_speak", lambda _text: None)
-    monkeypatch.setattr(sequence, "_post_stop", lambda _emergency: None)
+    monkeypatch.setattr(sequence, "_post_speak", lambda _text, **kw: None)
+    monkeypatch.setattr(sequence, "_post_stop", lambda emergency: None)
+    monkeypatch.setattr(sequence.requests, 'get', lambda *a, **kw: SimpleNamespace(
+        raise_for_status=lambda: None,
+        json=lambda: {'hardware': {'active_motion': 'stop'}}))
     monkeypatch.setattr(sequence, "_edge_danger", lambda: False)
     monkeypatch.setattr(sequence, "_TIMEOUT_SECONDS", 2.0)
     yield
     sequence.abort_sequence("test_cleanup", stop_robot=False)
+    wait_finished(timeout=3)
 
 
 def wait_finished(timeout=1.0):
@@ -26,6 +31,62 @@ def wait_finished(timeout=1.0):
             return snap
         time.sleep(0.005)
     pytest.fail("sequence did not finish")
+
+
+def test_cancel_retains_ownership_until_blocked_tool_returns(monkeypatch):
+    entered, release = threading.Event(), threading.Event()
+    calls = []
+    def blocked(args):
+        entered.set()
+        release.wait(1)
+        return 'ok'
+    monkeypatch.setitem(tools._tools_by_name, 'set_expression', SimpleNamespace(invoke=blocked))
+    monkeypatch.setitem(tools._tools_by_name, 'noop', SimpleNamespace(invoke=lambda args: calls.append('next')))
+    sequence.start_sequence({'actions': [{'tool': 'set_expression', 'args': {}},
+                                         {'tool': 'noop', 'args': {}}]})
+    assert entered.wait(1)
+    sequence.abort_sequence('test stop')
+    assert sequence.is_sequence_active()
+    assert not sequence.start_sequence({'actions': []})['accepted']
+    release.set()
+    assert wait_finished()['sequence']['status'] == 'aborted'
+    assert not calls
+
+
+def test_failed_step_prevents_later_steps(monkeypatch):
+    calls = []
+    monkeypatch.setitem(tools._tools_by_name, 'set_expression',
+                        SimpleNamespace(invoke=lambda args: 'FAILED: unavailable'))
+    monkeypatch.setitem(tools._tools_by_name, 'noop',
+                        SimpleNamespace(invoke=lambda args: calls.append('next')))
+    sequence.start_sequence({'actions': [{'tool': 'set_expression', 'args': {}},
+                                         {'tool': 'noop', 'args': {}}]})
+    assert wait_finished()['sequence']['status'] == 'failed'
+    assert not calls
+
+
+def test_waits_for_hardware_stop_not_just_duration(monkeypatch):
+    polls = []
+    calls = []
+    def status(*args, **kwargs):
+        polls.append(1)
+        return SimpleNamespace(raise_for_status=lambda: None,
+            json=lambda: {'hardware': {'active_motion': 'forward' if len(polls) == 1 else 'stop'}})
+    monkeypatch.setattr(sequence.requests, 'get', status)
+    monkeypatch.setitem(tools._tools_by_name, 'move_forward',
+                        SimpleNamespace(invoke=lambda args: 'movement accepted: duration=0.01s'))
+    monkeypatch.setitem(tools._tools_by_name, 'noop',
+                        SimpleNamespace(invoke=lambda args: calls.append(len(polls)) or 'ok'))
+    sequence.start_sequence({'actions': [{'tool': 'move_forward', 'args': {}},
+                                         {'tool': 'noop', 'args': {}}]})
+    assert wait_finished()['sequence']['status'] == 'completed'
+    assert calls == [2]
+
+
+def test_plan_from_before_emergency_is_rejected():
+    epoch = sequence.cancellation_epoch()
+    sequence.abort_sequence('during planning')
+    assert not sequence.start_sequence({'actions': []}, expected_epoch=epoch)['accepted']
 
 
 def test_sequence_waits_for_motion_before_dispatching_next_step(monkeypatch):
@@ -92,7 +153,7 @@ def test_edge_danger_aborts_during_motion_wait_and_stops(monkeypatch):
     assert snap["sequence"]["status"] == "aborted"
     assert snap["sequence"]["abort_reason"] == "edge_danger"
     assert calls == ["move"]
-    assert stops == [True]
+    assert stops and all(stops)
 
 
 def test_sequence_rejects_nesting_and_concurrent_start(monkeypatch):
@@ -119,7 +180,7 @@ def test_sequence_rejects_nesting_and_concurrent_start(monkeypatch):
 
 def test_background_sequence_speaks_pre_tool_and_post_text(monkeypatch):
     spoken = []
-    monkeypatch.setattr(sequence, "_post_speak", spoken.append)
+    monkeypatch.setattr(sequence, "_post_speak", lambda text, **kw: spoken.append(text))
     monkeypatch.setitem(
         tools._tools_by_name,
         "robot_speak",

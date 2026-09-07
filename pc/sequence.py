@@ -27,7 +27,7 @@ load_dotenv()
 logger = logging.getLogger(__name__)
 
 _PI_BASE = os.getenv("PI_BASE_URL", "").strip().rstrip("/")
-_TIMEOUT_SECONDS = max(1.0, float(os.getenv("SEQUENCE_TIMEOUT_SECONDS", "90")))
+_TIMEOUT_SECONDS = max(1.0, float(os.getenv("SEQUENCE_TIMEOUT_SECONDS", "60")))
 _MAX_STEPS = max(1, int(os.getenv("SEQUENCE_MAX_STEPS", "8")))
 _POLL_SECONDS = 0.05
 
@@ -68,6 +68,12 @@ class SequenceState:
 _ACTIVE: SequenceState | None = None
 _ABORT_EVENT = threading.Event()
 _LOCK = threading.RLock()
+_CANCEL_EPOCH = 0
+
+
+def cancellation_epoch():
+    with _LOCK:
+        return _CANCEL_EPOCH
 
 
 def get_max_steps() -> int:
@@ -76,7 +82,7 @@ def get_max_steps() -> int:
 
 def is_sequence_active() -> bool:
     with _LOCK:
-        return _ACTIVE is not None and _ACTIVE.status in {"pending", "running"}
+        return _ACTIVE is not None and _ACTIVE.finished_at == 0
 
 
 def snapshot() -> dict:
@@ -85,7 +91,7 @@ def snapshot() -> dict:
         if state is None:
             return {"active": False, "sequence": None}
         return {
-            "active": state.status in {"pending", "running"},
+            "active": is_sequence_active(),
             "sequence": {
                 "id": state.id,
                 "name": state.name,
@@ -102,8 +108,8 @@ def snapshot() -> dict:
 
 def _validated_plan(plan: dict) -> tuple[list[dict] | None, str]:
     actions = plan.get("actions")
-    if not isinstance(actions, list) or not actions:
-        return None, "actions must be a non-empty list"
+    if not isinstance(actions, list):
+        return None, "actions must be a list"
     if len(actions) > _MAX_STEPS:
         return None, f"actions length {len(actions)} exceeds max {_MAX_STEPS}"
     normalized = []
@@ -111,26 +117,40 @@ def _validated_plan(plan: dict) -> tuple[list[dict] | None, str]:
         if not isinstance(step, dict):
             return None, f"actions[{index}] must be an object"
         name = step.get("tool")
-        if name not in SEQUENCE_ALLOWED_TOOLS:
+        from pc.tools import _tools_by_name
+        if not isinstance(name, str) or name not in _tools_by_name:
             return None, f"actions[{index}] tool '{name}' is not allowed"
-        args = step.get("args") or {}
+        args = step.get("args", {})
         if not isinstance(args, dict):
             return None, f"actions[{index}] args must be an object"
         on_error = step.get("on_error", "abort")
-        if on_error not in {"abort", "continue"}:
-            return None, f"actions[{index}] on_error must be abort or continue"
+        if on_error != "abort":
+            return None, f"actions[{index}] on_error must be abort"
+        if name == 'emergency_stop' and index != len(actions) - 1:
+            return None, 'emergency_stop must be the last step'
+        tool = _tools_by_name[name]
+        if hasattr(tool, 'get_input_schema'):
+            schema = tool.get_input_schema()
+            try:
+                if set(args) - set(schema.model_fields):
+                    raise ValueError('unknown parameter')
+                schema.model_validate(args, strict=True)
+            except Exception as exc:
+                return None, f"actions[{index}] invalid args: {exc}"
         normalized.append({"tool": name, "args": args, "on_error": on_error})
     return normalized, ""
 
 
-def start_sequence(plan: dict) -> dict:
+def start_sequence(plan: dict, expected_epoch=None) -> dict:
     global _ACTIVE
     steps, error = _validated_plan(plan)
     if steps is None:
         return {"accepted": False, "error": error}
 
     with _LOCK:
-        if _ACTIVE is not None and _ACTIVE.status in {"pending", "running"}:
+        if expected_epoch is not None and expected_epoch != _CANCEL_EPOCH:
+            return {"accepted": False, "error": "planning cancelled by stop"}
+        if is_sequence_active():
             return {
                 "accepted": False,
                 "error": "a sequence is already running",
@@ -156,10 +176,12 @@ def start_sequence(plan: dict) -> dict:
 
 
 def abort_sequence(reason: str = "manual", stop_robot: bool = True) -> bool:
+    global _CANCEL_EPOCH
     with _LOCK:
-        if _ACTIVE is None or _ACTIVE.status not in {"pending", "running"}:
+        _CANCEL_EPOCH += 1
+        if _ACTIVE is None or _ACTIVE.status not in {"pending", "running", "cancelling"}:
             return False
-        _ACTIVE.status = "aborted"
+        _ACTIVE.status = "cancelling"
         _ACTIVE.abort_reason = reason
         _ABORT_EVENT.set()
     if stop_robot:
@@ -194,18 +216,29 @@ def _post_stop(emergency: bool) -> None:
         logger.error("[Sequence] stop failed: %s", exc)
 
 
-def _post_speak(text: str) -> None:
-    if not text or not _PI_BASE:
+def _post_speak(text: str, tone: str = 'friendly', voice_key: str = '') -> None:
+    if not text:
         return
+    if not _PI_BASE:
+        raise RuntimeError('PI_BASE_URL missing; speech cannot complete')
+    from pc.server import _tts_prefs
+    payload = {"text": text, "tone": tone, "language": text_language(text),
+               **_tts_prefs()}
+    if voice_key:
+        payload['voice_key'] = voice_key
     try:
-        requests.post(
+        response = requests.post(
             f"{_PI_BASE}/speak",
-            json={"text": text, "tone": "friendly", "language": text_language(text)},
+            json=payload,
             headers=get_secret_headers(),
             timeout=35,
         )
+        response.raise_for_status()
+        body = response.json()
+        if body.get('status') not in {None, 'success', 'ok'}:
+            raise RuntimeError(f"speech failed: {body}")
     except requests.RequestException as exc:
-        logger.warning("[Sequence] speech failed: %s", exc)
+        raise RuntimeError(f"speech failed: {exc}") from exc
 
 
 def _motion_wait_seconds(tool_name: str, args: dict, result: str) -> float:
@@ -239,14 +272,69 @@ def _wait_motion(state: SequenceState, seconds: float, deadline: float) -> bool:
     return True
 
 
-def _worker(state: SequenceState) -> None:
+def _confirm_motion_complete(state, deadline):
+    """ACK/time alone is insufficient: require ESP32's live stopped state."""
+    while not _ABORT_EVENT.is_set():
+        if time.monotonic() >= deadline:
+            raise TimeoutError('motion completion timed out')
+        response = requests.get(f'{_PI_BASE}/motion/status',
+                                headers=get_secret_headers(), timeout=3)
+        response.raise_for_status()
+        hardware = response.json().get('hardware', {})
+        active = hardware.get('active_motion')
+        if active == 'stop':
+            return True
+        if active not in {'forward', 'backward', 'left', 'right'}:
+            raise RuntimeError('missing or invalid hardware completion state')
+        if _edge_danger():
+            abort_sequence('edge_danger')
+            return False
+        _ABORT_EVENT.wait(.1)
+    return False
+
+
+def _worker(state):
+    # Timer requests stop even if a synchronous tool is still blocked on I/O.
+    # Keep ownership until that invocation exits: Python cannot safely kill it.
+    def expire():
+        with _LOCK:
+            if _ACTIVE is not state or not is_sequence_active():
+                return
+            abort_sequence('sequence_timeout', stop_robot=False)
+        _post_stop(emergency=True)
+    timer = threading.Timer(_TIMEOUT_SECONDS, expire)
+    timer.daemon = True
+    timer.start()
+    try:
+        _execute_worker(state)
+    except Exception as exc:
+        logger.exception('sequence failed')
+        with _LOCK:
+            state.status = 'failed'
+            state.abort_reason = str(exc)
+        _post_stop(emergency=True)
+    finally:
+        timer.cancel()
+        # A watchdog already sending STOP must finish before another sequence
+        # acquires ownership, otherwise that STOP could cancel the next job.
+        timer.join()
+        # Stop once more after a late in-flight tool returns following abort.
+        if _ABORT_EVENT.is_set():
+            _post_stop(emergency=True)
+        with _LOCK:
+            if state.status in {'running', 'pending', 'cancelling'}:
+                state.status = 'aborted'
+            state.finished_at = time.time()
+
+
+def _execute_worker(state: SequenceState) -> None:
     from pc.console_state import record_decision
     from pc.tools import _tools_by_name
 
     started_monotonic = time.monotonic()
     deadline = started_monotonic + _TIMEOUT_SECONDS
     with _LOCK:
-        if state.status == "aborted":
+        if _ABORT_EVENT.is_set():
             return
         state.status = "running"
         state.started_at = time.time()
@@ -255,7 +343,7 @@ def _worker(state: SequenceState) -> None:
     for index, step in enumerate(state.steps):
         if _ABORT_EVENT.is_set():
             break
-        if _edge_danger():
+        if step['tool'] in _MOTION_TOOLS and _edge_danger():
             abort_sequence("edge_danger", stop_robot=True)
             break
         if time.monotonic() >= deadline:
@@ -263,6 +351,13 @@ def _worker(state: SequenceState) -> None:
             break
 
         started = time.monotonic()
+        with _LOCK:
+            state.current_step = index
+        from pc import console_state
+        if step['tool'] in _MOTION_TOOLS and not console_state.is_move_enabled():
+            raise RuntimeError('movement disabled')
+        if step['tool'] in {'robot_speak', 'play_voice'} and not console_state.is_voice_enabled():
+            raise RuntimeError('voice disabled')
         tool = _tools_by_name.get(step["tool"])
         try:
             result = (
@@ -273,7 +368,7 @@ def _worker(state: SequenceState) -> None:
         except Exception as exc:
             logger.exception("[Sequence] step %d failed", index)
             result = f"FAILED: {type(exc).__name__}: {exc}"
-        failed = result.startswith("FAILED:")
+        failed = result.startswith(("FAILED:", "error:", "unknown message:"))
         item = {
             "step": index,
             "tool": step["tool"],
@@ -298,24 +393,26 @@ def _worker(state: SequenceState) -> None:
             item["wait_seconds"] = round(wait_s, 3)
             if not _wait_motion(state, wait_s, deadline):
                 break
+            if not _confirm_motion_complete(state, deadline):
+                break
         elif not failed and step["tool"] in {"play_voice", "robot_speak"}:
             # These tools normally return text for the outer voice pipeline;
             # a background sequence must explicitly send it to Pi TTS.
-            _post_speak(result)
+            if not _ABORT_EVENT.is_set():
+                _post_speak(result, tone=step['args'].get('tone', 'friendly'),
+                            voice_key=step['args'].get('message', ''))
     else:
+        if not _ABORT_EVENT.is_set():
+            _post_speak(state.post_speak)
         with _LOCK:
-            if state.status == "running":
-                state.status = "completed"
+            if state.status == 'running':
+                state.status = 'completed'
 
     with _LOCK:
         if state.status == "running":
             state.status = "aborted"
             state.abort_reason = state.abort_reason or "cancelled"
-        state.finished_at = time.time()
         status = state.status
-
-    if status == "completed":
-        _post_speak(state.post_speak)
 
     try:
         record_decision(

@@ -541,7 +541,8 @@ async def _handle_fusion(source: str = "sensor") -> JSONResponse:
     # A choreography owns motion until completion. Its worker checks edge
     # danger continuously and sends emergency stop without another LLM call.
     from pc.sequence import is_sequence_active
-    if is_sequence_active():
+    from pc import input_queue
+    if is_sequence_active() or input_queue.busy():
         return JSONResponse(content={
             "code": 200,
             "msg": "sequence active, sensor decision skipped",
@@ -557,6 +558,8 @@ async def _handle_fusion(source: str = "sensor") -> JSONResponse:
 
     # Lock: only one LLM call at a time; requests waiting for lock will have updated data
     async with _agent_lock:
+        if is_sequence_active() or input_queue.busy():
+            return JSONResponse(content={'code': 200, 'msg': 'sequence busy', 'fusion_state': fusion})
         # Rebuild after waiting so a decision always uses the newest values.
         fusion = _build_fusion_state()
         _latest_state = fusion
@@ -789,6 +792,38 @@ async def upload_pc_data(data: PCData):
 # ── Endpoint 4: Voice Chat ─────────────────────────────────────────────────
 @app.post("/voice")
 async def voice_command(request: Request):
+    from pc import input_queue, sequence
+    try:
+        body = await request.json()
+        text = body.get('text', '').strip()[:500]
+        if not text:
+            raise ValueError('empty text')
+    except Exception:
+        return JSONResponse(status_code=400, content={'code': 400, 'msg': 'Invalid input'})
+    if _STOP_COMMAND_RE.search(text) and not _NEGATED_STOP_RE.search(text):
+        input_queue.cancel_pending()
+        sequence.abort_sequence('voice_stop', stop_robot=False)
+        from pc.tools import emergency_stop
+        result = await asyncio.to_thread(emergency_stop.invoke, {})
+        failed = str(result).startswith('FAILED:')
+        return JSONResponse(status_code=502 if failed else 200, content={
+            'code': 502 if failed else 200, 'msg': str(result),
+            'speak_text': 'Stop failed.' if failed else 'Stopped.', 'dialogue_ended': True,
+            'action': {'tool': 'emergency_stop', 'args': {}, 'result': str(result)}})
+    if not console_state.is_voice_enabled():
+        return JSONResponse(status_code=403, content={'code': 403, 'msg': 'voice disabled'})
+    submitted = await input_queue.submit(lambda: _process_voice_command(request))
+    if submitted.get('full'):
+        return JSONResponse(status_code=429, content={'code': 429, 'msg': 'Input queue full'})
+    if submitted.get('queued'):
+        return JSONResponse(status_code=202, content={
+            'code': 202, 'msg': 'Input queued', 'speak_text': '',
+            'dialogue_ended': True, 'queue': submitted})
+    return submitted.get('response') or JSONResponse(
+        status_code=409, content={'code': 409, 'msg': 'Input cancelled'})
+
+
+async def _process_voice_command(request: Request):
     """
     Receive voice-recognized text and pass it to the Chat Agent with memory.
     Supports multi-turn conversation; the Agent can remember previous chat content and user state.
@@ -814,47 +849,7 @@ async def voice_command(request: Request):
         return JSONResponse(status_code=400, content={"code": 400, "msg": "text must not be empty"})
 
     from pc import sequence as sequence_mod
-    if sequence_mod.is_sequence_active():
-        # Voice remains a safety channel during choreography. Ordinary chat is
-        # locked, but a clear stop command bypasses the LLM and stops now.
-        if _STOP_COMMAND_RE.search(text) and not _NEGATED_STOP_RE.search(text):
-            sequence_mod.abort_sequence("voice_stop", stop_robot=False)
-            from pc.tools import emergency_stop
-            result = await asyncio.to_thread(emergency_stop.invoke, {})
-            failed = str(result).startswith("FAILED:")
-            reply = (
-                "停止失败，请立即手动断开电机电源。"
-                if failed and language == "zh"
-                else "Stop failed. Disconnect motor power immediately."
-                if failed
-                else "已停止。"
-                if language == "zh"
-                else "Stopped."
-            )
-            action = {
-                "tool": "emergency_stop",
-                "args": {},
-                "result": str(result),
-                "speak_text": reply,
-                "dialogue_ended": True,
-                "path": ["sequence", "voice_stop"],
-            }
-            console_state.record_decision(
-                "chat", None, action, 0.0, note=f'User said: "{text[:60]}"'
-            )
-            return JSONResponse(content={
-                "code": 200,
-                "msg": "Sequence stopped",
-                "speak_text": reply,
-                "dialogue_ended": True,
-                "language": text_language(reply),
-                "tts": _tts_prefs(),
-                "action": action,
-            })
-        return JSONResponse(
-            status_code=423,
-            content={"code": 423, "msg": "busy executing sequence"},
-        )
+    planning_epoch = sequence_mod.cancellation_epoch()
 
     logger.info("[Server] Received voice input (%s): %s", language or "unknown", text)
 
@@ -866,6 +861,11 @@ async def voice_command(request: Request):
         # Same lock as the sensor path: one LLM at a time, so a sensor
         # reminder and a chat reply can't be decided (and spoken) in parallel
         async with _agent_lock:
+            # A sensor decision can start a sequence while this input waits.
+            while sequence_mod.is_sequence_active():
+                await asyncio.sleep(.05)
+            if planning_epoch != sequence_mod.cancellation_epoch():
+                return JSONResponse(status_code=409, content={'code': 409, 'msg': 'Input cancelled'})
             chat_started = time.monotonic()
             # The language is only forwarded once the recogniser named one, so
             # a caller that never sends it (the console's text chat) reaches
@@ -890,7 +890,13 @@ async def voice_command(request: Request):
     except Exception as e:
         logger.error("[Server] Chat execution failed: %s", e, exc_info=True)
         action = {"tool": "noop", "args": {}, "result": f"error: {e}"}
-        chat_latency_ms = None
+        from pc import input_queue
+        input_queue.cancel_pending()
+        console_state.record_decision('chat', None, action, None,
+                                      note='Planning failed; no sequence accepted')
+        return JSONResponse(status_code=502, content={
+            'code': 502, 'msg': 'Planning failed; no sequence accepted',
+            'speak_text': '', 'dialogue_ended': True, 'action': action})
 
     # Chat is user-initiated: logged for the console, never cooldown-gated
     console_state.record_decision("chat", None, action, chat_latency_ms,

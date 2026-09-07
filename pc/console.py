@@ -255,7 +255,8 @@ async def app_state():
 
 def _sequence_snapshot() -> dict:
     from pc.sequence import snapshot
-    return snapshot()
+    from pc import input_queue
+    return {**snapshot(), 'input_queue': input_queue.snapshot()}
 
 
 # ── B1 / C1 / C2 / C3 / B8: settings ────────────────────────────────────────
@@ -466,7 +467,8 @@ async def post_app_control(request: Request):
         return _err(403, "movement disabled")
     if is_move:
         from pc.sequence import is_sequence_active
-        if is_sequence_active():
+        from pc import input_queue
+        if is_sequence_active() or input_queue.busy():
             return _err(423, "sequence active; stop it before manual movement")
 
     duration = round(_clamp(body.get("duration", 2.0), 0.1, 30.0, 2.0), 2)
@@ -496,6 +498,8 @@ async def post_app_control(request: Request):
         # manual stop. Emergency determines the Pi stop strength, not whether
         # the sequence should remain alive.
         from pc.sequence import abort_sequence
+        from pc import input_queue
+        input_queue.cancel_pending()
         abort_sequence(f"manual_{action}", stop_robot=False)
 
     pi_result, failure = await _forward_to_pi(endpoint, payload, 5)
@@ -516,6 +520,8 @@ async def post_app_control(request: Request):
 @_guarded
 async def post_sequence_abort():
     from pc.sequence import abort_sequence, snapshot
+    from pc import input_queue
+    input_queue.cancel_pending()
     aborted = await asyncio.to_thread(abort_sequence, "manual", True)
     return {"code": 200, "aborted": aborted, "sequence": snapshot()}
 
