@@ -856,7 +856,11 @@ Desktop_Pet/
 ├── docs/
 │   ├── technical_report.md         Full technical report (this document's pair)
 │   ├── console_api.md              Web console API contract
-│   └── design_kit/                 UX brief + chosen direction
+│   ├── design_kit/                 UX brief + chosen direction
+│   └── CPS_Group_15_presentation.pptx   Final presentation slides (demo video embedded)
+│
+├── video/
+│   └── CPS_Group_15_demo.mp4       Demo video (3 min, 960×544 H.264)
 │
 └── data/                           Runtime data (gitignored)
     ├── settings.json

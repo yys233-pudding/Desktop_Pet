@@ -1226,4 +1226,6 @@ system.
 
 *Authors: Group 15, CPS Semester 2. Sub-teams: Backend, LLM, Vision, Motion.
 Companion documents: [README.md](../README.md),
-[requirement_analysis.md](requirement_analysis.md).*
+[requirement_analysis.md](requirement_analysis.md),
+the final presentation slides [CPS_Group_15_presentation.pptx](CPS_Group_15_presentation.pptx)
+and the demo video [video/CPS_Group_15_demo.mp4](../video/CPS_Group_15_demo.mp4).*
