@@ -18,15 +18,17 @@ monitor:
 - It **tracks** how long you have been glued to the screen.
 - A **LangGraph LLM agent** on the PC decides *what to do* — speak, change expression,
   roll forward a little, or stop urgently.
-- It **talks** through a speaker with a custom rocky-voice TTS, **moves** with two
-  gear motors, and **shows** one large emoji on a screen on its back.
+- It **talks** through a speaker with a custom voice-profile TTS
+  (`baymax` / `rocky`), **moves** with two gear motors inside a configurable
+  rectangular desk boundary, and **shows** one large emoji on a screen on its
+  back.
 
 Pip is the integration project of the CPS course at TUM. It crosses four sub-teams:
 
 | Sub-team       | Responsibility                                  | Key artefacts                          |
 |----------------|-------------------------------------------------|----------------------------------------|
 | Backend team   | FastAPI servers, PC↔Pi↔ESP32 transport, auth, data fusion, `comm/*` shared utilities | `pc/server.py`, `pi/server.py`, `comm/auth.py`, `comm/vision_state.py` |
-| LLM team       | Decision logic, prompts, MCP tools, web console, voice I/O (STT/TTS) | `pc/agent.py`, `pc/tools.py`, `pc/console*`, `voice/` |
+| LLM team       | Decision logic, prompts, MCP tools, web console, voice I/O (STT/TTS), multi-step sequence executor | `pc/agent.py`, `pc/tools.py`, `pc/sequence.py`, `pc/console*`, `voice/` |
 | Vision team    | Camera, face & emotion, snapshot contract, dual-camera failover | `pc/vision/`, `pi/vision/`, `pc/camera_failover.py` |
 | Motion team    | Motors, firmware, hardware safety              | `firmware/`, `pi/server.py` motion stub |
 
@@ -44,12 +46,11 @@ low-level "motor controller". All three nodes speak HTTP over the local Wi-Fi ne
 flowchart LR
     subgraph USER["👤 User / Desktop"]
         Monitor["Monitor + keyboard / mouse"]
-        Pet["🐾 Pip chassis<br/>(3D printed)<br/>2× TT gear motors"]
+        Pet["🐾 Pip chassis<br/>(3D printed)<br/>"]
     end
 
     subgraph PC["💻 PC Tier (LLM brain)"]
         Webcam["Webcam<br/>(USB, on PC)"]
-        DeepFace["DeepFace<br/>emotion detector"]
         Screen["PC screen usage monitor"]
         Brain["FastAPI :8001<br/>fusion · LangGraph agent<br/>13 MCP tools"]
         Console["Web console<br/>/app"]
@@ -60,23 +61,25 @@ flowchart LR
         PiCam["USB camera<br/>(lightweight DeepFace,<br/>standby-gated)"]
         FaceScreen["Frame buffer<br/>(emoji)"]
         I2S["MAX98357A<br/>I²S amp + speaker"]
-        PiServer["FastAPI :8000<br/>/move · /stop · /speak<br/>/set_expression · /warn · /comfort<br/>(forwards /move · /stop to ESP32)"]
+        PiServer["FastAPI :8000<br/>/move · /stop · /speak<br/>/set_expression · /warn · /comfort<br/>/motion/status · /motion/config<br/>(forwards /move · /stop to ESP32)"]
+        VoiceLib["pi/voices/<br/>pre-rendered clip library"]
     end
 
     subgraph ESP["⚙ ESP32 Tier (motor node)"]
-        ESP32["ESP32 + Wi-Fi HTTP server :80<br/>TB6612FNG<br/>2× TT motors<br/>(firmware complete)"]
+        ESP32["ESP32 + Wi-Fi HTTP server :80<br/>TB6612FNG<br/>2× TT motors<br/>rectangular desk boundary<br/>(firmware complete)"]
     end
 
-    Cam -- "POST /vision/upload (1 s)" --> Brain
+    Webcam -- "POST /vision/upload (1 s)" --> Brain
     PiCam -- "POST /vision/upload (2 s)" --> Brain
     PiCam -. "poll GET /vision/active (2 s)<br/>standby until arbiter switches" .-> Brain
-    Cam -. "poll GET /vision/active" .-> Brain
+    Webcam -. "poll GET /vision/active" .-> Brain
     Screen -- "POST /pc/upload" --> Brain
     Console -- "GET/POST /app/*" --> Brain
 
     MicPi -- "WAV bytes" --> PiServer
-    PiServer -- "edge-tts / espeak" --> I2S
+    PiServer -- "edge-tts + sox /<br/>espeak-ng / voice library" --> I2S
     PiServer -- "mmap /dev/fb0" --> FaceScreen
+    VoiceLib -. "pre-rendered clip" .-> PiServer
 
     Brain -- "POST /move · /stop<br/>X-Pet-Secret" --> PiServer
     PiServer -- "POST /move · /stop<br/>X-Pet-Secret<br/>(LAN HTTP)" --> ESP32
@@ -145,14 +148,19 @@ buys us four concrete advantages that a monolithic design would not:
 | Pi legacy → PC      | HTTP `POST /pi/upload`     | `X-Pet-Secret`           | Edge / obstacle / legacy emotion        |
 | Pi mic → PC         | HTTP `POST /transcribe`    | `X-Pet-Secret`           | Base64 WAV                              |
 | Pi mic → PC         | HTTP `POST /voice`         | `X-Pet-Secret`           | Text + history                          |
-| PC → Pi             | HTTP `POST /move`, `/stop`, `/set_expression`, `/speak`, `/warn`, `/comfort` | `X-Pet-Secret` | JSON tool args |
-| **Pi → ESP32**      | **HTTP `POST /move`, `/stop`** | **`X-Pet-Secret`**       | **`{direction, duration, speed}` and `{emergency}` — Pi forwards motion commands to ESP32 over LAN** |
+| PC → Pi             | HTTP `POST /move`, `/stop`, `/set_expression`, `/speak`, `/warn`, `/comfort`, `/motion/config` | `X-Pet-Secret` | JSON tool args |
+| Pi → ESP32          | HTTP `POST /move`, `/stop` (LAN) | `X-Pet-Secret`       | `{direction, duration, speed}` and `{emergency}` — Pi forwards motion commands to ESP32 over LAN |
 | Browser → PC        | HTTP `GET/POST /app/*`     | `X-Pet-Secret` (POST only) | Console commands                    |
 
 The PC only ever talks to the Pi. Motor commands flow **PC → Pi → ESP32** in two HTTP
 hops; the PC never addresses the ESP32 directly. All `POST` requests are gated by the
 shared secret (default `desktop-pet-dev-secret-2026`, rotatable via `PET_SECRET`).
 `GET /` on both the Pi (`:8000`) and the ESP32 (`:80`) is open for liveness probes.
+
+> The Pi also exposes `/motion/status` (read-only, returns simulated world position +
+> edge distance) and `/motion/config` (configures the rectangular desk boundary that
+> the ESP32 enforces). The PC's `/app/motion/status` and the *Data* tab surface them
+> for the demo.
 
 ### 2.3 Hardware Bill of Materials
 
@@ -192,6 +200,7 @@ one terminal so a developer can watch the whole pipeline at once.
 │  pc/comm/pc_client.py       ──► POST /pc/upload   (every 10 s)            │
 │  pc/vision/emotion_detector  ──► latest_emotion.json (atomic snapshot)      │
 │  pc/vision/vision_adapter    ──► POST /vision/upload (every 1 s)           │
+│  pc/sequence.py (in-process) ── bounded background sequence executor       │
 │                                                                              │
 └──────────────────────────────────────────────────────────────────────────────-┘
                                        │  HTTP (X-Pet-Secret)
@@ -209,6 +218,8 @@ one terminal so a developer can watch the whole pipeline at once.
 │                                          standby-gated, `nice -n 10`        │
 │  pc/vision/vision_adapter.py          ── Pi snapshot → POST /vision/upload  │
 │                                          (every 2 s, to PC_BASE_URL)        │
+│  pi/voices/                           ── pre-rendered clip library          │
+│                                          (manifest.json gated)              │
 │                                                                              │
 └──────────────────────────────────────────────────────────────────────────────-┘
                                        │  HTTP (X-Pet-Secret, LAN)
@@ -218,6 +229,8 @@ one terminal so a developer can watch the whole pipeline at once.
 │  firmware/src/main.cpp    Wi-Fi HTTP server :80  ── /move · /stop · /       │
 │                                              ── drives TB6612FNG,           │
 │                                              ── watchdog: motion deadline   │
+│                                              ── simulated rectangular       │
+│                                                 desk boundary, edge clamp   │
 │                                              ── serial CLI fallback         │
 │                                                                              │
 └──────────────────────────────────────────────────────────────────────────────-┘
@@ -226,7 +239,8 @@ one terminal so a developer can watch the whole pipeline at once.
 The PC only ever talks to the Pi. The Pi translates a motion tool call into an HTTP
 request to the ESP32, which actually drives the motors. The ESP32 firmware is
 production-grade — see [firmware/src/main.cpp](firmware/src/main.cpp) for the full
-HTTP server, TB6612FNG driver, watchdog, and serial bench-test interface.
+HTTP server, TB6612FNG driver, watchdog, rectangular desk boundary, and serial
+bench-test interface.
 
 ### 3.2 Data transmission patterns
 
@@ -352,6 +366,27 @@ Each final assistant message ends with exactly one machine-readable marker:
 - `[[dialogue:end]]` — the request is complete; the voice pipeline won't keep the mic
   hot. The `voice/dialogue.py` helper extracts this marker and signals `pi/voice_loop.py`.
 
+### 4.4 Multi-step behaviour (sequence executor)
+
+For requests that need several actions in a row — *dance*, *patrol*, *celebrate* —
+the chat agent calls the `execute_sequence` tool exactly once with an ordered
+`actions` list. `pc/sequence.py` then runs the steps on a dedicated background
+thread, sleeping between motion steps for the duration the ESP32 reported,
+checking the abort event and edge-danger sensor throughout, and posting
+optional `pre_speak` / `post_speak` sentences to the Pi's `/speak` endpoint.
+
+- Up to `SEQUENCE_MAX_STEPS` (default 8) steps, terminated after
+  `SEQUENCE_TIMEOUT_SECONDS` (default 90).
+- Allowed step tools: `set_expression`, `move_*`, `turn_*`, `spin`, `stop_robot`,
+  `play_voice`, `robot_speak`. Each step carries `on_error` (`abort` default,
+  or `continue`).
+- A running sequence **owns** motion: the sensor path skips new decisions while
+  one is active, ordinary chat is locked, but a clear stop / emergency-stop
+  voice command bypasses both the LLM and the chat path and stops the robot
+  immediately.
+- The console exposes the live sequence through `/app/state` and aborts via
+  `POST /app/sequence/abort`.
+
 ### 4.4 Voice-command parsing
 
 The sensor-decision agent handles both sensor input **and** voice commands. The system
@@ -394,7 +429,7 @@ loop or finish.
 | `emergency_stop()`                        | HTTP `POST /stop {"emergency": true}` → Pi → ESP32; **always** bypasses move gate |
 | `warn_user(level)`                        | HTTP `POST /warn` to Pi                                                  |
 | `comfort_user(emotion)`                   | HTTP `POST /comfort` to Pi                                               |
-| `execute_sequence(actions, ...)`          | Validate and run a bounded multi-step routine in the background          |
+| `execute_sequence(actions, ...)`          | Validate and run a bounded multi-step routine in `pc/sequence.py` (chat path only) |
 
 ### 5.1 Implementation cross-cutting concerns
 
@@ -568,14 +603,14 @@ modern browser.
 
 | Tab        | Purpose                                                                  |
 |------------|--------------------------------------------------------------------------|
-| Overview   | Status cards, last decision, gate/DND indicators (A1)                   |
+| Overview   | Status cards, last decision, gate/DND indicators (A1); live sequence status, motion position (mm) and edge distances |
 | Decisions  | Timeline of the last 50 decisions, greyed-out = gated (A2)               |
 | Chat       | Web text chat that shares memory with voice chat (B6 / A3)               |
-| Control    | Emergency stop (B2), directional remote + speed slider (B3), expression buttons (B4), say-for-it (B5) |
+| Control    | Emergency stop (B2), directional remote + speed slider (B3), expression buttons (B4), say-for-it (B5), abort-sequence button (active when a sequence is running) |
 | Settings   | Three privacy gates (B1), sit thresholds + cooldown (C1), DND (C2), persona + pet name (C3), TTS voice/rate (B8), dual-camera failover thresholds + activity level |
 | Data       | Screen usage chart (D1), emotion curve (A5), reminder response-rate (D2), LLM metrics (F1), LLM report (D3), CSV export (D4) |
 | Demo       | Simulated state injection (E1), state-machine visualisation (E2), one-click demo script (E3) |
-| System     | Health probe (A6), log viewer (A7)                                       |
+| System     | Health probe (A6), log viewer (A7), on-demand health check (`POST /app/health/run`) |
 
 ### 7.2 Authentication
 
@@ -596,6 +631,33 @@ subsequent requests.
 Plus **Do-Not-Disturb** (`dnd_snooze_min`, scheduled daily window, or `until_ts`):
 sensor-driven LLM decisions are skipped (still logged as `gated_by="dnd"`); emergency
 stop still passes; manual chat / control / say-for-it still work.
+
+### 7.4 Voice pipeline — profiles, library, language
+
+Speech I/O is layered so the same recipes (neural voice, pacing, sox chain,
+espeak-ng fallback) are used both for live synthesis and for the pre-rendered
+clip library.
+
+- **Voice profiles** (`voice/profiles.py`, selected via `TTS_PROFILE`):
+  - **`baymax`** *(default)* — calm, slow, warm sound-alike of Baymax: Andrew
+    neural voice, rate −32/−30/−24 % per tone, light reverb and bass, low-pass
+    roll-off. Chinese replies speak through `en-US-AndrewMultilingualNeural` so
+    the character voice is preserved across languages.
+  - **`rocky`** — the project's first voice: Guy neural voice, pitch-up +
+    chorus + reverb chain, espeak-ng fallback at 130–175 wpm.
+- **Voice library** (`pi/voices/manifest.json`, built with
+  `scripts/build_voice_library.py`): each `play_voice` key can have a
+  pre-rendered WAV. The Pi plays the clip only when the request's `voice_key`
+  matches and the recorded text, tone, and active profile all match the
+  manifest. Mismatches fall back to live synthesis without surfacing a
+  warning — the dashboard just keeps talking.
+- **Language inference** (`voice/dialogue.py`): the PC sends the recognised
+  language on `/voice` and `/speak`; the Pi re-derives it from the text if the
+  hint is missing or unknown, so an older Pi client still gets a voice that
+  can pronounce the reply.
+- **Console voice / rate overrides** (B8 in *Settings*): per-request overrides
+  beat the active profile, but an English-only voice override is rejected for
+  a Chinese reply so the speaker never reads Mandarin in an English voice.
 
 ---
 
@@ -717,6 +779,22 @@ e             # emergency stop
 pytest tests/ -v
 ```
 
+### 9.7 Developer scripts
+
+```bash
+# Build the offline voice library (one clip per play_voice key, current profile)
+python scripts/build_voice_library.py --profile baymax --tone friendly
+
+# Compare voice profiles / neural voices without leaving the desk
+python scripts/preview_voice.py --profile baymax --text "Welcome back!"
+
+# Sanity-check STT end-to-end (synthesise → transcribe → assert)
+python scripts/check_stt.py
+
+# Walk the dual-camera arbiter through every transition on a live PC
+python scripts/demo_failover.py
+```
+
 ---
 
 ## 10. Project Structure
@@ -732,7 +810,8 @@ Desktop_Pet/
 ├── pc/                             PC core — LLM brain
 │   ├── server.py                   FastAPI :8001 (fusion + LangGraph + console)
 │   ├── agent.py                    Two LangGraph StateGraphs + system prompts
-│   ├── tools.py                    13 MCP tools (@tool decorated)
+│   ├── tools.py                    15 MCP tools (@tool decorated)
+│   ├── sequence.py                 Background multi-step sequence executor
 │   ├── console.py                  Web console API router (/app/*)
 │   ├── console_state.py            Settings, gates, DND, ring buffer, metrics
 │   ├── camera_failover.py          Dual-camera arbiter FSM (no LLM involved)
@@ -743,8 +822,9 @@ Desktop_Pet/
 ├── voice/                          Speech I/O
 │   ├── stt.py                      Whisper STT (manual / VAD / fixed)
 │   ├── tts.py                      edge-tts (primary) + pyttsx3 (fallback)
-│   ├── dialogue.py                 [[dialogue:continue|end]] marker extraction
-│   └── pet_speaker.py              Pre-made voice library (legacy hybrid)
+│   ├── dialogue.py                 [[dialogue:continue|end]] markers + language
+│   ├── profiles.py                 TTS voice profiles (baymax / rocky)
+│   └── audio.py                    Low-pass / resample helpers (PC-side)
 │
 ├── comm/                           Shared utilities
 │   ├── auth.py                     X-Pet-Secret shared-secret auth
@@ -757,18 +837,26 @@ Desktop_Pet/
 │   ├── voice_loop.py               Pi mic → PC /transcribe → /voice
 │   ├── expression_display.py       Pillow → RGB565 → /dev/fb0
 │   ├── vision/face_detector.py     Standby-gated lightweight DeepFace worker
-│   └── comm/pi_post.py             Legacy sensor uploader
+│   ├── comm/pi_post.py             Legacy sensor uploader
+│   ├── motion_serial.py            ESP32 serial bridge (boundary + position)
+│   └── voices/                     Pre-rendered clip library (manifest.json)
+│
+├── scripts/                        Operator / developer tooling
+│   ├── build_voice_library.py      Render every play_voice key → WAV + manifest
+│   ├── preview_voice.py            Synthesize side-by-side profile previews
+│   ├── check_stt.py                Synthesize test audio → Whisper accuracy check
+│   └── demo_failover.py            Walk the dual-camera arbiter through every edge
 │
 ├── firmware/                       ESP32 drop-in motor node
 │   ├── platformio.ini              PlatformIO config (esp32dev, Arduino)
-│   └── src/main.cpp                TB6612FNG driver + /move /stop / auth
+│   └── src/main.cpp                TB6612FNG driver + /move /stop + desk boundary
 │
 ├── tests/                          Pytest suite (gating, agent, server, ...)
 │
 ├── docs/
-│   ├── requirement_analysis.md     Full CPS requirement + scenarios doc
+│   ├── technical_report.md         Full technical report (this document's pair)
 │   ├── console_api.md              Web console API contract
-│   └── 3d/                         (reserved) 3D-printed chassis files
+│   └── design_kit/                 UX brief + chosen direction
 │
 └── data/                           Runtime data (gitignored)
     ├── settings.json
@@ -784,9 +872,15 @@ Desktop_Pet/
 
 - **Course**: Cyber-Physical Systems (CPS), TUM, Semester 2.
 - **Group 15**: Pip — Aware Desktop Companion.
-- Sub-teams:Backend, LLM, Vision, Motion.
+- Sub-teams: Backend, LLM, Vision, Motion.
 - External open-source: LangGraph, LangChain, FastAPI, DeepFace, OpenAI Whisper,
-  edge-tts, espeak-ng, sox, Pillow, PlatformIO, Arduino, TB6612FNG reference design.
+  edge-tts, espeak-ng, mpg123, sox, Pillow, PlatformIO, Arduino, TB6612FNG
+  reference design.
+
+> For the formal requirement / acceptance criteria and application scenarios, see
+> [docs/requirement_analysis.md](docs/requirement_analysis.md). For the engineering
+> write-up (architectural choices, evaluation, future work) see
+> [docs/technical_report.md](docs/technical_report.md).
 
 > For the formal requirement / acceptance criteria and application scenarios, see
 > [docs/requirement_analysis.md](docs/requirement_analysis.md).
